@@ -29,7 +29,7 @@ describe('End-to-End Scenarios (T2.10)', () => {
             expect(adv?.headline).toBe('IRRIGATE');
         } else if (features.dToday >= features.raw && features.forecastRain72h >= 20) {
             expect(adv?.headline).toBe('WAIT');
-        } else if (features.dToday >= 0.8 * features.raw && features.stage === 'VT') {
+        } else if (features.dToday >= 0.8 * features.raw && features.stage === 'VT' && features.forecastRain72h < 20) {
             expect(adv?.headline).toBe('IRRIGATE');
         }
     });

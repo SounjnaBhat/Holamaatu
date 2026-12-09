@@ -1,236 +1,179 @@
 import { KNOWLEDGE } from '../knowledge_compiled';
-import { CropStage, calculatePhenology } from './phenology';
-import { updateWaterBalance, calculateHargreavesET0, calculateDrySpell, calculateHeatStress } from './features';
-import type { IntentFrame, Advisory } from '../contracts/types';
+import type {
+  Advisory,
+  AdvisoryInput,
+  IntentFrame,
+  WeatherInput
+} from '../contracts/types';
+import { generateDynamicAdvisory } from './advisoryEngine';
 
 export interface RuleContext {
-    intent: string;
-    stage: CropStage;
-    depletion: number; // mm
-    taw: number; // mm
-    mad_p: number; // fraction
-    forecastRain72h: number; // mm
-    pestObserved?: string;
-    infestationLevel?: number;
-    daysSinceSowing?: number;
+  intent: string;
+  forecastRain72h: number;
 }
 
 export interface RuleAction {
-    advise: 'IRRIGATE' | 'WAIT' | 'SCOUT' | 'APPLY_CHEMICAL' | 'OUT_OF_SCOPE' | 'APPLY_FERTILIZER' | 'SOW';
-    ruleId: string;
-    reason: string;
-    source: string;
+  advise: 'IRRIGATE' | 'WAIT' | 'SCOUT' | 'APPLY_CHEMICAL' | 'OUT_OF_SCOPE' | 'APPLY_FERTILIZER' | 'SOW';
+  ruleId: string;
+  reason: string;
+  source: string;
 }
 
 export interface Rule {
-    id: string;
-    intent: string;
-    type: string;
-    stage?: string[];
-    threshold?: number;
-    action: RuleAction;
+  id: string;
+  intent: string;
+  type?: string;
+  priority?: number;
+  stage?: string[];
+  threshold?: number;
+  action?: RuleAction;
+  evaluate?: (frame: any, features: any) => boolean;
+  generateAdvisory?: (frame: any, features: any) => Advisory;
 }
 
 export interface Rulepack {
-    name: string;
-    rules: Rule[];
+  name: string;
+  rules: Rule[];
 }
 
 export class RuleEngine {
-    private rulepacks: Rulepack[] = [];
+  private rulepacks: Rulepack[] = [];
 
-    constructor() {
-        // Automatically load YAML rulepacks for the 4 scoped intents from compiled knowledge
-        if (KNOWLEDGE.rulepacks) {
-            if (KNOWLEDGE.rulepacks.irrigation) this.rulepacks.push(KNOWLEDGE.rulepacks.irrigation as Rulepack);
-            if (KNOWLEDGE.rulepacks.pest_faw) this.rulepacks.push(KNOWLEDGE.rulepacks.pest_faw as Rulepack);
-            if (KNOWLEDGE.rulepacks.fertilizer_n) this.rulepacks.push(KNOWLEDGE.rulepacks.fertilizer_n as Rulepack);
-            if (KNOWLEDGE.rulepacks.sowing) this.rulepacks.push(KNOWLEDGE.rulepacks.sowing as Rulepack);
-        }
+  constructor() {
+    if (KNOWLEDGE.rulepacks?.sowing) {
+      this.rulepacks.push(KNOWLEDGE.rulepacks.sowing as Rulepack);
     }
-    
-    // Kept for interface compatibility with index.ts (which passes rule objects)
-    // We will just ignore legacy TS rules since we're replacing them with YAML rulepacks.
-    registerRule(rule: any) {
-        // Legacy support ignored.
-    }
+  }
 
-    /** Map farmer-provided stage descriptions to CropStage */
-    private mapStageString(stageStr: string | undefined): CropStage {
-        if (!stageStr) return 'vegetative';
-        const s = stageStr.toLowerCase();
-        if (s.includes('sow') || s.includes('seed') || s.includes('planted')) return 'sowing';
-        if (s.includes('flower') || s.includes('tassel') || s.includes('silk')) return 'flowering';
-        if (s.includes('grain') || s.includes('cob') || s.includes('yield')) return 'yield_formation';
-        if (s.includes('ripe') || s.includes('mature') || s.includes('dry') || s.includes('harvest')) return 'ripening';
-        // Try to parse days-after-sowing
-        const daysMatch = s.match(/(\d+)\s*(?:days?|d)/);
-        if (daysMatch) {
-            const days = parseInt(daysMatch[1], 10);
-            if (days < 15) return 'sowing';
-            if (days < 55) return 'vegetative';
-            if (days < 75) return 'flowering';
-            if (days < 100) return 'yield_formation';
-            return 'ripening';
-        }
-        // V-stage notation (V4, V8, etc.)
-        if (/^v\d+/i.test(s)) return 'vegetative';
-        if (/^r\d+/i.test(s)) return s.startsWith('r1') || s.startsWith('R1') ? 'flowering' : 'yield_formation';
-        return 'vegetative';
+  // Kept for interface compatibility
+  registerRule(_rule: any) {
+    // Dynamic advisory modules handle irrigation, pest, and fertilizer directly.
+  }
+
+  evaluate(frame: IntentFrame, features: any): Advisory {
+    const needsLocation = ['irrigation_advice', 'pest_management', 'fertilizer_dose', 'sowing_window'].includes(frame.intent);
+    const needsStage = ['irrigation_advice', 'pest_management', 'fertilizer_dose'].includes(frame.intent);
+
+    if (needsLocation && !features.location) {
+      throw new Error('MISSING_FEATURE:location');
     }
 
-    evaluate(frame: IntentFrame, features: any): Advisory {
-        // Check for required farmer context before reasoning
-        // The intent determines which features are needed
-        const needsLocation = ['irrigation_advice', 'pest_management', 'fertilizer_dose', 'sowing_window'].includes(frame.intent);
-        const needsStage = ['irrigation_advice', 'fertilizer_dose'].includes(frame.intent);
+    const allowManualStageFallback =
+      features.isGuest || features.requireSowingInfo
+        ? false
+        : (features.allowManualStageFallback ?? Boolean(features.stage));
 
-        if (needsLocation && !features.location) {
-            throw new Error('MISSING_FEATURE:location');
-        }
-        if (needsStage && !features.stage) {
-            throw new Error('MISSING_FEATURE:stage');
-        }
+    if (
+      needsStage &&
+      !features.sowingDate &&
+      (features.daysAfterSowing === undefined || features.daysAfterSowing === null) &&
+      (!allowManualStageFallback || !features.stage)
+    ) {
+      throw new Error('MISSING_FEATURE:stage');
+    }
 
-        // Build agronomic context from features
-        const taw = 100; // mm, placeholder for medium-depth black soil
-        const mad_p = 0.55; // FAO-56 default for maize
-
-        const stage: CropStage = this.mapStageString(features.stage);
-        const forecastRain72h = features.forecastRain72h || 0;
-
-        // Compute realistic depletion from stage-specific crop water demand
-        // Dharwad kharif averages: Tmax ~29°C, Tmin ~21°C, lat ~15.4°N
-        const avgET0 = calculateHargreavesET0(29, 21, 15.4); // ~3.5 mm/day
-        const kcByStage: Record<CropStage, number> = {
-            sowing: 0.30,
-            vegetative: 0.70,
-            flowering: 1.20,
-            yield_formation: 1.10,
-            ripening: 0.35
-        };
-        const kc = kcByStage[stage];
-        const dailyETc = avgET0 * kc; // crop evapotranspiration mm/day
-
-        // Estimate days since last significant rain (assume 3-5 days in monsoon)
-        const daysSinceRain = forecastRain72h > 10 ? 1 : 4;
-        const currentDepletion = (features.dToday !== undefined && features.dToday !== null)
-            ? features.dToday
-            : Math.min(dailyETc * daysSinceRain, taw);
-
-        const context: RuleContext = {
-            intent: frame.intent,
-            stage: stage,
-            depletion: currentDepletion,
-            taw: taw,
-            mad_p: mad_p,
-            forecastRain72h: forecastRain72h,
-            pestObserved: frame.slots?.['pest']?.value as string,
-            infestationLevel: 15 // Mock ETL — real value needs field scouting input
-        };
-
-        let finalAction: RuleAction | null = null;
-        for (const rulepack of this.rulepacks) {
-            const action = this.evaluateRules(context, rulepack);
-            if (action && action.advise !== 'OUT_OF_SCOPE') {
-                finalAction = action;
-                break;
+    if (frame.intent === 'irrigation_advice' || frame.intent === 'pest_management' || frame.intent === 'fertilizer_dose') {
+      const weatherInput: WeatherInput | undefined = features.weather
+        ? features.weather
+        : (features.forecastRain72h !== undefined || features.currentTempC !== undefined
+          ? {
+              isAvailable: features.weatherAvailable ?? true,
+              source: features.weatherSource ?? (features.weatherAvailable === false ? 'unavailable' : 'live'),
+              currentTempC: features.currentTempC,
+              minTempC: features.minTempC,
+              maxTempC: features.maxTempC,
+              conditionText: features.conditionText,
+              humidityPct: features.humidityPct,
+              windKph: features.windKph,
+              rainfallReceivedMm: features.rainfallReceivedMm,
+              forecastRain24hMm: features.forecastRain24hMm,
+              forecastRain48to72hMm: features.forecastRain48to72hMm,
+              forecastRain72hMm: features.forecastRain72h,
+              rainChance24h: features.rainChance24h
             }
-        }
+          : undefined);
 
-        if (!finalAction) {
-            return {
-                intent: frame.intent as any,
-                headline: 'INFORM' as any,
-                facts: [],
-                confidence: 'DATA_INSUFFICIENT',
-                evidence: { ruleIds: [] },
-                cautions: ['No agronomic rule matched the current context.'],
-                nextCheck: null,
-                templateId: 'fallback',
-                suggestedFollowUps: []
-            };
-        }
+      const input: AdvisoryInput = {
+        district: features.location,
+        crop: 'maize',
+        sowingDate: features.sowingDate,
+        daysAfterSowing: features.daysAfterSowing,
+        dasRecordedDate: features.dasRecordedDate,
+        stage: features.stage,
+        allowManualStageFallback,
+        soilType: features.soil,
+        soilMoisture: features.soilMoisture,
+        dToday: features.dToday,
+        raw: features.raw,
+        taw: features.taw,
+        weather: weatherInput,
+        previousFertilizer: features.previousFertilizer,
+        soilTest: features.soilTest,
+        varietyType: features.varietyType,
+        pestObservation: {
+          pestName: (frame.slots?.['pest']?.value as string) || (frame.slots?.['pest_name']?.value as string) || features.pestObservation?.pestName,
+          symptomsObserved: features.pestObservation?.symptomsObserved ?? (frame.slots?.['pest_symptoms']?.value as boolean | undefined),
+          incidencePct: features.pestObservation?.incidencePct ?? (frame.slots?.['pest_incidence']?.value as number | undefined),
+          severity: features.pestObservation?.severity
+        },
+        referenceDate: features.referenceDate
+      };
 
-        // Build facts that match what templates.ts expects
-        const location = features.location || 'your region';
-        const facts: Array<{label: string; value: string | number; unit?: string; source: string}> = [
-            { label: 'Location', value: location, source: finalAction.source }
-        ];
-
-        // Intent-specific facts using the exact labels the templates look up
-        if (frame.intent === 'irrigation_advice') {
-            facts.push({ label: 'Depletion', value: Math.round(context.depletion), unit: 'mm', source: finalAction.source });
-            facts.push({ label: 'Forecast Rain', value: context.forecastRain72h, unit: 'mm', source: 'Open-Meteo' });
-        }
-        if (frame.intent === 'pest_management') {
-            facts.push({ label: 'Pest Name', value: context.pestObserved || 'Fall Armyworm', source: finalAction.source });
-            facts.push({ label: 'Treatment Threshold', value: '10% leaf damage', source: finalAction.source });
-            facts.push({ label: 'Recommended Agent', value: 'Scout first — consult RSK before spraying', source: finalAction.source });
-            facts.push({ label: 'Location Risk', value: 'MODERATE', source: finalAction.source });
-        }
-        if (frame.intent === 'fertilizer_dose') {
-            facts.push({ label: 'Recommended Dose', value: '65 kg/acre', source: finalAction.source });
-        }
-
-        return {
-            intent: frame.intent as any,
-            headline: finalAction.advise as any,
-            facts,
-            confidence: 'MEDIUM',
-            evidence: { ruleIds: [finalAction.ruleId], featureSnapshot: { depletion: context.depletion, stage: context.stage, forecastRain72h: context.forecastRain72h } },
-            cautions: [finalAction.reason],
-            nextCheck: null,
-            templateId: finalAction.ruleId,
-            suggestedFollowUps: ['Why?', 'What if it rains?']
-        };
+      const pestName = (frame.slots?.['pest']?.value as string) || (frame.slots?.['pest_name']?.value as string) || 'Fall Armyworm';
+      return generateDynamicAdvisory(frame.intent as any, input, { pestName });
     }
 
-    private evaluateRules(context: RuleContext, rulepack: Rulepack): RuleAction | null {
-        for (const rule of rulepack.rules) {
-            if (rule.intent !== context.intent) continue;
+    // Sowing window rulepack evaluation
+    if (frame.intent === 'sowing_window') {
+      const forecastRain72h = features.weather?.forecastRain72hMm ?? features.forecastRain72h ?? 0;
+      const rainfallReceived = features.weather?.rainfallReceivedMm ?? features.rainfallReceivedMm ?? 0;
+      const effectiveRain = Math.max(forecastRain72h, rainfallReceived);
+      const location = features.location || 'Dharwad';
+      const rainThreshold = 25;
+      const canSow = effectiveRain >= rainThreshold;
 
-            switch (rule.type) {
-                case 'forecast':
-                    if (rule.threshold !== undefined && context.forecastRain72h > rule.threshold) {
-                        return rule.action;
-                    }
-                    break;
-                case 'critical_stage_depletion':
-                    if (rule.stage?.includes(context.stage)) {
-                        const criticalMad = rule.threshold !== undefined ? rule.threshold : context.mad_p;
-                        if (context.depletion > criticalMad * context.taw) {
-                            return rule.action;
-                        }
-                    }
-                    break;
-                case 'standard_depletion':
-                    if (context.depletion > context.mad_p * context.taw) {
-                        return rule.action;
-                    }
-                    break;
-                case 'etl_threshold':
-                    if (rule.threshold !== undefined) {
-                        const level = context.infestationLevel || 0;
-                        if (level >= rule.threshold) {
-                            return rule.action;
-                        }
-                    }
-                    break;
-                case 'stage_fertilizer':
-                    if (rule.stage?.includes(context.stage)) {
-                        return rule.action;
-                    }
-                    break;
-                case 'rainfall_onset':
-                    if (rule.threshold !== undefined && context.forecastRain72h >= rule.threshold) {
-                         return rule.action;
-                    }
-                    break;
-                case 'fallback':
-                    return rule.action;
-            }
-        }
-        return null;
+      return {
+        intent: 'sowing_window',
+        headline: canSow ? 'SOW' : 'WAIT',
+        facts: [
+          { label: 'Location', value: location, source: 'Farm Profile' },
+          { label: 'Forecast Rain (72h)', value: forecastRain72h, unit: 'mm', source: 'Weather API' }
+        ],
+        confidence: 'MEDIUM',
+        evidence: { ruleIds: [canSow ? 'SOW_R1_RAIN' : 'SOW_R2_DRY'] },
+        cautions: [
+          canSow
+            ? 'Rainfall has exceeded 25mm in the past/next 72 hours. Soil moisture is adequate for sowing.'
+            : 'Insufficient rainfall. Wait for a good soaking rain (>25mm) before sowing.'
+        ],
+        nextCheck: null,
+        templateId: canSow ? 'SOW_R1_RAIN' : 'SOW_R2_DRY',
+        suggestedFollowUps: ['Why?', 'What if it rains?'],
+        titleEn: `Sowing Window Advisory — ${location}`,
+        titleKn: `ಬಿತ್ತನೆ ಸಮಯ ಸಲಹೆ – ${location}`,
+        recommendationEn: canSow
+          ? `Moisture conditions (${effectiveRain} mm) support sowing maize in ${location} with basal fertilizer.`
+          : `Wait for soaking rain (>25 mm) or pre-sowing irrigation before sowing maize in ${location}.`,
+        recommendationKn: canSow
+          ? `${location} ನಲ್ಲಿ ಬಿತ್ತನೆಗೆ ತೇವಾಂಶ (${effectiveRain} ಮಿ.ಮೀ) ಹದವಾಗಿದೆ; ಮೂಲ ಗೊಬ್ಬರದೊಂದಿಗೆ ಬಿತ್ತನೆ ಮಾಡಬಹುದು.`
+          : `ಸಾಕಷ್ಟು ಮಳೆ (>25 ಮಿ.ಮೀ) ಅಥವಾ ಬಿತ್ತನೆ ಪೂರ್ವ ತೇವಾಂಶ ಸಿಗುವವರೆಗೆ ಕಾಯಿರಿ.`,
+        explanationEn: 'Uniform maize germination requires adequate seedbed moisture in the top 5–8 cm soil layer.',
+        explanationKn: 'ಮೆಕ್ಕೆಜೋಳ ಬೀಜ ಏಕರೂಪವಾಗಿ ಮೊಳಕೆಯೊಡೆಯಲು ಮೇಲ್ಪದರದ ಮಣ್ಣಿನಲ್ಲಿ ಸಾಕಷ್ಟು ತೇವಾಂಶ ಅಗತ್ಯ.',
+        precautionsEn: ['Use recommended UAS Dharwad maize hybrid seed and basal NPK at sowing.'],
+        precautionsKn: ['ಶಿಫಾರಸು ಮಾಡಿದ ಹೈಬ್ರಿಡ್ ಮೆಕ್ಕೆಜೋಳ ಬೀಜ ಮತ್ತು ಮೂಲ ಗೊಬ್ಬರವನ್ನು ಬಿತ್ತನೆ ಸಮಯದಲ್ಲಿ ಬಳಸಿ.']
+      };
     }
+
+    return {
+      intent: frame.intent as any,
+      headline: 'INFORM',
+      facts: [],
+      confidence: 'DATA_INSUFFICIENT',
+      evidence: { ruleIds: [] },
+      cautions: ['No agronomic rule matched the current context.'],
+      nextCheck: null,
+      templateId: 'fallback',
+      suggestedFollowUps: []
+    };
+  }
 }

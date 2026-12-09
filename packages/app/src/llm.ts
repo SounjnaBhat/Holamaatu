@@ -1,3 +1,6 @@
+import { parseSowingInput } from '@advisor/core';
+import { extractDomainSlotsFromText } from '@advisor/core/src/nlu/inference';
+
 /**
  * Groq LLM integration for conversational advisory and accurate Kannada / English translation.
  */
@@ -118,28 +121,35 @@ export async function callGroqNLU(utterance: string): Promise<any> {
     const raw = utterance.trim().toLowerCase();
     const hasKannada = /[\u0C80-\u0CFF]/.test(utterance);
     const lang = hasKannada ? 'kn' : 'en';
+    const slots = extractDomainSlotsFromText(utterance, false);
 
     // Fast deterministic intent extraction for standard chips & queries
     if (raw.includes('ಏಕೆ') || raw.includes('ಯಾಕೆ') || raw === 'why' || raw.includes('why') || raw.includes('reason') || raw.includes('ಕಾರಣ') || raw.includes('ವಿವರಣೆ') || raw.includes('explain')) {
-        return { intent: 'explain_why', intentConfidence: 1.0, lang, slots: {} };
+        return { intent: 'explain_why', intentConfidence: 1.0, lang, slots };
     }
-    if (raw.includes('ಮಳೆ') || raw.includes('what if') || raw.includes('rains') || raw.includes('rain')) {
-        return { intent: 'consequence', intentConfidence: 1.0, lang, slots: {} };
+    if (raw.includes('ಪರ್ಯಾಯ') || raw.includes('alternative') || raw.includes('organic') || raw.includes('ಸಾವಯವ') || raw.includes('ಬೇರೆ')) {
+        return { intent: 'alternative', intentConfidence: 1.0, lang, slots };
     }
-    if (raw.includes('ಪರ್ಯಾಯ') || raw.includes('alternative') || raw.includes('ಬೇರೆ')) {
-        return { intent: 'alternative', intentConfidence: 1.0, lang, slots: {} };
+    if (raw.includes('ಖಂಡಿತ') || raw.includes('ಖಚಿತ') || raw.includes('are you sure') || raw.includes('challenge')) {
+        return { intent: 'challenge', intentConfidence: 1.0, lang, slots };
     }
-    if (raw.includes('ಖಂಡಿತ') || raw.includes('ಖಚಿತ') || raw.includes('sure') || raw.includes('challenge')) {
-        return { intent: 'challenge', intentConfidence: 1.0, lang, slots: {} };
+    if ((raw.includes('weather') || raw.includes('forecast') || raw.includes('ಹವಾಮಾನ') || raw.includes('ಮಳೆ ಮುನ್ಸೂಚನೆ')) && !raw.includes('what if') && !raw.includes('if it rains') && !raw.includes('ಮಳೆ ಬಂದರೆ')) {
+        return { intent: 'weather_query', intentConfidence: 1.0, lang, slots };
     }
-    if (raw.includes('ನೀರು') || raw.includes('ನೀರಾವರಿ') || raw.includes('irrigat') || raw.includes('water')) {
-        return { intent: 'irrigation_advice', intentConfidence: 0.95, lang, slots: {} };
+    if (raw.includes('what if') || raw.includes('if it rains') || raw.includes('rains tomorrow') || raw.includes('if it does not rain') || raw.includes('ಮಳೆ ಬಂದರೆ') || raw.includes('ಮಳೆ ಬರದಿದ್ದರೆ')) {
+        return { intent: 'consequence', intentConfidence: 1.0, lang, slots };
     }
-    if (raw.includes('ಕೀಟ') || raw.includes('ಹುಳು') || raw.includes('pest') || raw.includes('armyworm') || raw.includes('faw')) {
-        return { intent: 'pest_management', intentConfidence: 0.95, lang, slots: {} };
+    if (raw.includes('ನೀರು') || raw.includes('ನೀರಾವರಿ') || raw.includes('irrigat') || raw.includes('water') || raw.includes('neeru')) {
+        return { intent: 'irrigation_advice', intentConfidence: 0.95, lang, slots };
     }
-    if (raw.includes('ಗೊಬ್ಬರ') || raw.includes('ಯೂರಿಯಾ') || raw.includes('fertiliz') || raw.includes('urea')) {
-        return { intent: 'fertilizer_dose', intentConfidence: 0.95, lang, slots: {} };
+    if (raw.includes('ಕೀಟ') || raw.includes('ಹುಳು') || raw.includes('pest') || raw.includes('armyworm') || raw.includes('faw') || raw.includes('spray')) {
+        return { intent: 'pest_management', intentConfidence: 0.95, lang, slots };
+    }
+    if (raw.includes('ಗೊಬ್ಬರ') || raw.includes('ಯೂರಿಯಾ') || raw.includes('ರಸಗೊಬ್ಬರ') || raw.includes('fertiliz') || raw.includes('urea') || raw.includes('dap') || raw.includes('mop')) {
+        return { intent: 'fertilizer_dose', intentConfidence: 0.95, lang, slots };
+    }
+    if (parseSowingInput(utterance, { allowBareNumber: false }) || Object.keys(slots).length > 0) {
+        return { intent: 'provide_info', intentConfidence: 0.95, lang, slots };
     }
 
     const rawApiKey = getApiKey();

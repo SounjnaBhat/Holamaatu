@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import type { PreviousFertilizerStatus, SoilMoistureStatus } from '@advisor/core';
 import { translations, type Lang, calculateStageFromSowingDate } from '../translations';
 import { signInWithEmailPassword, signUpWithEmailPassword } from '../supabase';
 
@@ -11,6 +12,10 @@ export interface UserProfileData {
   stage: string;
   soil: string;
   sowingDate?: string;
+  daysAfterSowing?: number;
+  dasRecordedDate?: string;
+  soilMoisture?: SoilMoistureStatus;
+  previousFertilizer?: PreviousFertilizerStatus;
   isLoggedIn: boolean;
   isGuest?: boolean;
   loginExpiresAt?: number;
@@ -35,7 +40,7 @@ export function LoginPage({ lang, onLogin, onContinueGuest }: LoginPageProps) {
   const [phone, setPhone] = useState('');
   const [location, setLocation] = useState('Dharwad');
   const [soil, setSoil] = useState('Black Soil');
-  const [stage, setStage] = useState('Sowing');
+  const [stage, setStage] = useState('');
   const [sowingDate, setSowingDate] = useState('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -264,11 +269,11 @@ export function LoginPage({ lang, onLogin, onContinueGuest }: LoginPageProps) {
                   <i className="ti ti-plant" /> {t.stageLabel}
                 </label>
                 <select value={stage} onChange={(e) => setStage(e.target.value)}>
-                  <option value="Sowing">{lang === 'kn' ? 'ಬಿತ್ತನೆ (0-15 ದಿನ)' : 'Sowing (0-15d)'}</option>
-                  <option value="30 days">{lang === 'kn' ? 'ಬೆಳವಣಿಗೆ (30 ದಿನ)' : 'Vegetative (30d)'}</option>
-                  <option value="45 days">{lang === 'kn' ? 'ಹೂವು / ತೆನೆ (45 ದಿನ)' : 'Flowering (45d)'}</option>
-                  <option value="60 days">{lang === 'kn' ? 'ಕಾಳು ತುಂಬುವ (60 ದಿನ)' : 'Grain Fill (60d)'}</option>
-                  <option value="Harvest">{lang === 'kn' ? 'ಕೊಯ್ಲು ಹಂತ' : 'Harvest'}</option>
+                  <option value="">{lang === 'kn' ? 'ಬಿತ್ತನೆ ದಿನಾಂಕದಿಂದ ಸ್ವಯಂ ಲೆಕ್ಕ / ಆಯ್ಕೆಮಾಡಿ' : 'Auto from sowing date (or select)'}</option>
+                  <option value="Sowing">{lang === 'kn' ? 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0–15 ದಿನ)' : 'Sowing / Establishment (0–15d)'}</option>
+                  <option value="30 days">{lang === 'kn' ? 'ಬೆಳವಣಿಗೆ ಹಂತ (16–45 ದಿನ)' : 'Vegetative (16–45d)'}</option>
+                  <option value="45 days">{lang === 'kn' ? 'ಹೂವು / ತೆನೆ ಹಂತ (46–65 ದಿನ)' : 'Flowering (46–65d)'}</option>
+                  <option value="60 days">{lang === 'kn' ? 'ಪಕ್ವತೆ / ಕೊಯ್ಲು ಹಂತ (66–90+ ದಿನ)' : 'Maturity (66–90+d)'}</option>
                 </select>
               </div>
 

@@ -24,6 +24,12 @@ function mirrorToRootDistPlugin() {
 
 export default defineConfig({
   envDir: '../..',
+  resolve: {
+    alias: [
+      { find: /^@advisor\/core\/src\/(.*)$/, replacement: path.resolve(__dirname, '../core/src/$1') },
+      { find: '@advisor/core', replacement: path.resolve(__dirname, '../core/src/index.ts') }
+    ]
+  },
   plugins: [
     react(),
     VitePWA({

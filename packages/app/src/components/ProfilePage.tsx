@@ -1,6 +1,13 @@
 import React, { useState, useEffect } from 'react';
+import {
+  calculateSowingDateFromDAS,
+  detectMaizeGrowthStage,
+  type PreviousFertilizerStatus,
+  type SoilMoistureStatus
+} from '@advisor/core';
 import { translations, type Lang, calculateStageFromSowingDate } from '../translations';
 import type { UserProfileData } from './LoginPage';
+import type { WeatherData } from '../weather';
 
 interface ProfilePageProps {
   user: UserProfileData;
@@ -8,10 +15,10 @@ interface ProfilePageProps {
   onUpdateProfile: (updatedUser: UserProfileData) => void;
   onLogout: () => void;
   onGoToLogin: () => void;
-  weatherFeatures?: { dToday: number; forecastRain72h: number };
+  weatherData?: WeatherData | null;
 }
 
-export function ProfilePage({ user, lang, onUpdateProfile, onLogout, onGoToLogin, weatherFeatures }: ProfilePageProps) {
+export function ProfilePage({ user, lang, onUpdateProfile, onLogout, onGoToLogin, weatherData }: ProfilePageProps) {
   const t = translations[lang];
   const isGuest = Boolean(user.isGuest || !user.isLoggedIn);
 
@@ -20,32 +27,81 @@ export function ProfilePage({ user, lang, onUpdateProfile, onLogout, onGoToLogin
   const [phone, setPhone] = useState(user.phone || '');
   const [location, setLocation] = useState(user.location || 'Dharwad');
   const [sowingDate, setSowingDate] = useState(user.sowingDate || '');
-  const [stage, setStage] = useState(user.stage || 'Sowing');
+  const [dasInput, setDasInput] = useState<string>(
+    user.daysAfterSowing !== undefined && user.daysAfterSowing !== null ? String(user.daysAfterSowing) : ''
+  );
   const [soil, setSoil] = useState(user.soil || 'Black Soil');
+  const [soilMoisture, setSoilMoisture] = useState<SoilMoistureStatus>(user.soilMoisture || 'unknown');
+  const [prevFert, setPrevFert] = useState<PreviousFertilizerStatus>(user.previousFertilizer || {});
   const [savedNotice, setSavedNotice] = useState(false);
 
-  // Sync local form state whenever active user / guest session changes
   useEffect(() => {
     setName(user.name || '');
     setEmail(isGuest ? '' : (user.email || ''));
     setPhone(user.phone || '');
     setLocation(user.location || 'Dharwad');
     setSowingDate(user.sowingDate || '');
-    setStage(user.stage || 'Sowing');
+    const calc = user.sowingDate
+      ? calculateStageFromSowingDate(user.sowingDate, user.daysAfterSowing, user.dasRecordedDate)
+      : null;
+    setDasInput(
+      calc && user.sowingDate
+        ? String(calc.daysElapsed)
+        : (user.daysAfterSowing !== undefined && user.daysAfterSowing !== null ? String(user.daysAfterSowing) : '')
+    );
     setSoil(user.soil || 'Black Soil');
+    setSoilMoisture(user.soilMoisture || 'unknown');
+    setPrevFert(user.previousFertilizer || {});
     setSavedNotice(false);
-  }, [user.farmerId, user.isGuest, user.isLoggedIn, user.name, user.email, user.phone, user.location, user.sowingDate, user.stage, user.soil, isGuest]);
+  }, [
+    user.farmerId,
+    user.isGuest,
+    user.isLoggedIn,
+    user.name,
+    user.email,
+    user.phone,
+    user.location,
+    user.sowingDate,
+    user.daysAfterSowing,
+    user.dasRecordedDate,
+    user.soil,
+    user.soilMoisture,
+    user.previousFertilizer,
+    isGuest
+  ]);
 
   const handleSowingDateChange = (dateVal: string) => {
     setSowingDate(dateVal);
     if (dateVal) {
       const calc = calculateStageFromSowingDate(dateVal);
-      setStage(calc.stageKey);
+      setDasInput(String(calc.daysElapsed));
+    } else {
+      setDasInput('');
     }
   };
 
+  const handleDasChange = (val: string) => {
+    setDasInput(val);
+    const num = parseInt(val, 10);
+    if (!Number.isNaN(num) && num >= 0 && num <= 150) {
+      setSowingDate(calculateSowingDateFromDAS(num));
+    } else if (!val.trim()) {
+      setSowingDate('');
+    }
+  };
+
+  const detectedStage = detectMaizeGrowthStage({
+    sowingDate: sowingDate || undefined,
+    daysAfterSowing: dasInput.trim() !== '' ? Number(dasInput) : undefined
+  });
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedDas = dasInput.trim() !== '' && !Number.isNaN(Number(dasInput)) ? Math.max(0, Number(dasInput)) : undefined;
+    const finalStageKey = detectedStage
+      ? (detectedStage.das !== null ? `${detectedStage.das} days` : detectedStage.labelEn)
+      : '';
+
     onUpdateProfile({
       ...user,
       name: name.trim(),
@@ -53,14 +109,17 @@ export function ProfilePage({ user, lang, onUpdateProfile, onLogout, onGoToLogin
       phone: phone.trim(),
       location,
       sowingDate,
-      stage,
+      daysAfterSowing: parsedDas,
+      dasRecordedDate: parsedDas !== undefined ? new Date().toISOString().split('T')[0] : undefined,
+      stage: finalStageKey,
       soil,
+      soilMoisture,
+      previousFertilizer: prevFert,
     });
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 3000);
   };
 
-  const daysSinceSowing = sowingDate ? calculateStageFromSowingDate(sowingDate).daysElapsed : null;
   const displayName = name || (isGuest ? (lang === 'kn' ? 'ಅತಿಥಿ ಬಳಕೆದಾರ' : 'Guest Farmer') : (lang === 'kn' ? 'ರೈತರು' : 'Farmer'));
 
   return (
@@ -150,11 +209,11 @@ export function ProfilePage({ user, lang, onUpdateProfile, onLogout, onGoToLogin
               </div>
             </section>
 
-            {/* 2. Farm Details */}
+            {/* 2. Farm & Soil Details */}
             <section className="profile-section-card">
               <div className="profile-card-head">
                 <span className="profile-card-icon"><i className="ti ti-map-pin" /></span>
-                <h4>{lang === 'kn' ? 'ಜಮೀನು ವಿವರಗಳು' : 'Farm Details'}</h4>
+                <h4>{lang === 'kn' ? 'ಜಮೀನು ಮತ್ತು ಮಣ್ಣು' : 'Farm & Soil Details'}</h4>
               </div>
               <div className="profile-fields-stack">
                 <div className="form-group">
@@ -176,14 +235,25 @@ export function ProfilePage({ user, lang, onUpdateProfile, onLogout, onGoToLogin
                     <option value="Loamy Soil">Loamy Soil (ಎರಡುಮಣ್ಣು)</option>
                   </select>
                 </div>
+
+                <div className="form-group">
+                  <label>{lang === 'kn' ? 'ಪ್ರಸ್ತುತ ಮಣ್ಣಿನ ತೇವಾಂಶ' : 'Current Soil Moisture'}</label>
+                  <select value={soilMoisture} onChange={(e) => setSoilMoisture(e.target.value as SoilMoistureStatus)}>
+                    <option value="unknown">{lang === 'kn' ? 'ತಿಳಿದಿಲ್ಲ / ಅಳೆಯಲಾಗಿಲ್ಲ' : 'Unknown / Not checked'}</option>
+                    <option value="adequate">{lang === 'kn' ? 'ಸಾಕಷ್ಟು ತೇವಾಂಶ ಇದೆ' : 'Adequate moisture'}</option>
+                    <option value="moderate">{lang === 'kn' ? 'ಮಧ್ಯಮ (ಸ್ವಲ್ಪ ಒಣಗುತ್ತಿದೆ)' : 'Moderate / slightly dry'}</option>
+                    <option value="dry">{lang === 'kn' ? 'ತೇವಾಂಶ ಕಡಿಮೆ / ಒಣಗಿದೆ' : 'Dry / moisture deficit'}</option>
+                    <option value="waterlogged">{lang === 'kn' ? 'ಅತಿಯಾದ ನೀರು / ಜಲಾವೃತ' : 'Waterlogged / excess water'}</option>
+                  </select>
+                </div>
               </div>
             </section>
 
-            {/* 3. Crop Information */}
+            {/* 3. Crop Information (Dynamic Stage Detection) */}
             <section className="profile-section-card">
               <div className="profile-card-head">
                 <span className="profile-card-icon"><i className="ti ti-seeding" /></span>
-                <h4>{lang === 'kn' ? 'ಬೆಳೆ ಮಾಹಿತಿ' : 'Crop Information'}</h4>
+                <h4>{lang === 'kn' ? 'ಬೆಳೆ ಮಾಹಿತಿ (ಸ್ವಯಂ ಹಂತ)' : 'Crop Stage (Auto-Detected)'}</h4>
               </div>
               <div className="profile-fields-stack">
                 <div className="form-group">
@@ -197,48 +267,77 @@ export function ProfilePage({ user, lang, onUpdateProfile, onLogout, onGoToLogin
                 </div>
 
                 <div className="form-group">
-                  <label>{t.stageLabel}</label>
-                  <select value={stage} onChange={(e) => setStage(e.target.value)}>
-                    <option value="Sowing">{lang === 'kn' ? 'ಬಿತ್ತನೆ ಹಂತ (0-15 ದಿನಗಳು)' : 'Sowing (0-15 days)'}</option>
-                    <option value="30 days">{lang === 'kn' ? 'ಬೆಳವಣಿಗೆ ಹಂತ (30 ದಿನಗಳು)' : 'Vegetative (30 days)'}</option>
-                    <option value="45 days">{lang === 'kn' ? 'ಹೂವು / ತೆನೆ ಹಂತ (45 ದಿನಗಳು)' : 'Flowering (45 days)'}</option>
-                    <option value="60 days">{lang === 'kn' ? 'ಕಾಳು ತುಂಬುವ ಹಂತ (60 ದಿನಗಳು)' : 'Grain Filling (60 days)'}</option>
-                    <option value="Harvest">{lang === 'kn' ? 'ಕೊಯ್ಲು ಹಂತ' : 'Harvest Stage'}</option>
-                  </select>
+                  <label>{lang === 'kn' ? 'ಅಥವಾ ಬಿತ್ತನೆ ಮಾಡಿ ಕಳೆದಿರುವ ದಿನಗಳು (DAS)' : 'Or Days After Sowing (DAS)'}</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={150}
+                    value={dasInput}
+                    onChange={(e) => handleDasChange(e.target.value)}
+                    placeholder={lang === 'kn' ? 'ಉದಾ: 35' : 'e.g. 35'}
+                  />
                 </div>
 
                 <div className="profile-stat-pill">
-                  <span>{t.sowingCalcPrefix}</span>
+                  <span>{t.homeCropStage}</span>
                   <strong>
-                    {daysSinceSowing !== null
-                      ? `${daysSinceSowing} ${lang === 'kn' ? 'ದಿನಗಳು' : 'days'}`
-                      : (lang === 'kn' ? 'ಬಿತ್ತನೆ ದಿನಾಂಕ ನಮೂದಿಸಿಲ್ಲ' : 'Not set')}
+                    {detectedStage
+                      ? (lang === 'kn' ? `${detectedStage.labelKn} (${detectedStage.das} ದಿನಗಳು)` : `${detectedStage.labelEn} (${detectedStage.das} DAS)`)
+                      : (lang === 'kn' ? 'ಬಿತ್ತನೆ ದಿನಾಂಕ / DAS ನೀಡಿ' : 'Enter sowing date or DAS')}
                   </strong>
                 </div>
               </div>
             </section>
 
-            {/* 4. Environmental Parameters */}
+            {/* 4. Fertilizer History & Live Weather */}
             <section className="profile-section-card">
               <div className="profile-card-head">
-                <span className="profile-card-icon"><i className="ti ti-cloud-sun" /></span>
-                <h4>{lang === 'kn' ? 'ಪರಿಸರ ನಿಯತಾಂಕಗಳು' : 'Environmental Parameters'}</h4>
+                <span className="profile-card-icon"><i className="ti ti-flask" /></span>
+                <h4>{lang === 'kn' ? 'ಹಿಂದಿನ ಗೊಬ್ಬರ ಮತ್ತು ಹವಾಮಾನ' : 'Fertilizer History & Weather'}</h4>
               </div>
-              <div className="env-metrics-grid">
-                <div className="env-metric-tile">
-                  <span className="env-label">{lang === 'kn' ? 'ಮುಂದಿನ 72 ಗಂ ಮಳೆ' : 'Rain Forecast (72h)'}</span>
-                  <span className="env-value">{weatherFeatures ? `${weatherFeatures.forecastRain72h} mm` : '0 mm'}</span>
-                </div>
-                <div className="env-metric-tile">
-                  <span className="env-label">{lang === 'kn' ? 'ಮಣ್ಣಿನ ತೇವಾಂಶ ಕೊರತೆ' : 'Soil Depletion Index'}</span>
-                  <span className="env-value">{weatherFeatures ? `${weatherFeatures.dToday} mm` : '60 mm'}</span>
+              <div className="profile-fields-stack">
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(prevFert.basalApplied)}
+                    onChange={(e) => setPrevFert({ ...prevFert, basalApplied: e.target.checked })}
+                  />
+                  <span>{lang === 'kn' ? 'ಬಿತ್ತನೆ ಸಮಯದಲ್ಲಿ ಮೂಲ ಗೊಬ್ಬರ (DAP/MOP) ಹಾಕಲಾಗಿದೆ' : 'Basal fertilizer applied at sowing'}</span>
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(prevFert.firstTopDressApplied)}
+                    onChange={(e) => setPrevFert({ ...prevFert, firstTopDressApplied: e.target.checked })}
+                  />
+                  <span>{lang === 'kn' ? '1ನೇ ಯೂರಿಯಾ ಮೇಲುಗೊಬ್ಬರ (20–32 ದಿನ) ಹಾಕಲಾಗಿದೆ' : '1st Urea top-dressing applied (20–32 DAS)'}</span>
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(prevFert.secondTopDressApplied)}
+                    onChange={(e) => setPrevFert({ ...prevFert, secondTopDressApplied: e.target.checked })}
+                  />
+                  <span>{lang === 'kn' ? '2ನೇ ಯೂರಿಯಾ ಮೇಲುಗೊಬ್ಬರ (33–45 ದಿನ) ಹಾಕಲಾಗಿದೆ' : '2nd Urea top-dressing applied (33–45 DAS)'}</span>
+                </label>
+
+                <div className="env-metrics-grid" style={{ marginTop: '6px' }}>
+                  <div className="env-metric-tile">
+                    <span className="env-label">{lang === 'kn' ? 'ಮುಂದಿನ 72 ಗಂ ಮಳೆ' : 'Rain Forecast (72h)'}</span>
+                    <span className="env-value">
+                      {weatherData && weatherData.source !== 'offline' ? `${weatherData.forecastRain72h} mm` : (lang === 'kn' ? 'ಅಲಭ್ಯ' : 'Unavailable')}
+                    </span>
+                  </div>
+                  <div className="env-metric-tile">
+                    <span className="env-label">{lang === 'kn' ? 'ಪ್ರಸ್ತುತ ತಾಪಮಾನ' : 'Current Temp'}</span>
+                    <span className="env-value">
+                      {weatherData && weatherData.source !== 'offline' ? `${weatherData.tempC}°C` : (lang === 'kn' ? 'ಅಲಭ್ಯ' : 'Unavailable')}
+                    </span>
+                  </div>
                 </div>
               </div>
-              <p className="env-note">
-                {lang === 'kn'
-                  ? 'ಧಾರವಾಡ ಹವಾಮಾನ ಮತ್ತು FAO-56 ಮಾದರಿಯಿಂದ ಸ್ವಯಂಚಾಲಿತವಾಗಿ ನವೀಕರಿಸಲಾಗುತ್ತದೆ.'
-                  : 'Updated automatically from Dharwad forecast & FAO-56 soil water model.'}
-              </p>
             </section>
           </div>
 
@@ -249,7 +348,6 @@ export function ProfilePage({ user, lang, onUpdateProfile, onLogout, onGoToLogin
           </div>
         </form>
 
-        {/* Separated Account Session Card */}
         {!isGuest && (
           <div className="profile-logout-card">
             <div>

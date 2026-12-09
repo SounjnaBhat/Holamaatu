@@ -1,3 +1,5 @@
+import { detectMaizeGrowthStage } from '@advisor/core';
+
 export type Lang = 'kn' | 'en';
 
 export const translations = {
@@ -100,10 +102,10 @@ export const translations = {
     
     // Stage options
     stages: {
-      sowing: 'Sowing / Seedling (0-15 days)',
-      vegetative: 'Vegetative Growth (15-45 days)',
-      flowering: 'Tasseling & Flowering (45-65 days)',
-      grainFilling: 'Grain Filling & Maturity (65-90+ days)',
+      sowing: 'Sowing / Establishment (0–15 days)',
+      vegetative: 'Vegetative Stage (16–45 days)',
+      flowering: 'Flowering Stage (46–65 days)',
+      grainFilling: 'Maturity Stage (66–90+ days)',
     },
     
     // Districts
@@ -211,10 +213,10 @@ export const translations = {
     
     // Stage options
     stages: {
-      sowing: 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0-15 ದಿನಗಳು)',
-      vegetative: 'ಬೆಳವಣಿಗೆ ಹಂತ (15-45 ದಿನಗಳು)',
-      flowering: 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (45-65 ದಿನಗಳು)',
-      grainFilling: 'ಕಾಳು ತುಂಬುವ ಹಂತ (65-90+ ದಿನಗಳು)',
+      sowing: 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0–15 ದಿನಗಳು)',
+      vegetative: 'ಬೆಳವಣಿಗೆ ಹಂತ (16–45 ದಿನಗಳು)',
+      flowering: 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (46–65 ದಿನಗಳು)',
+      grainFilling: 'ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ (66–90+ ದಿನಗಳು)',
     },
     
     // Districts
@@ -244,29 +246,38 @@ export function localizeLocation(location?: string, lang: Lang = 'en'): string {
 }
 
 export const STAGE_MAP: Record<string, string> = {
-  'sowing': 'ಬಿತ್ತನೆ ಹಂತ (0-15 ದಿನಗಳು)',
-  'sowing (0-15 days)': 'ಬಿತ್ತನೆ ಹಂತ (0-15 ದಿನಗಳು)',
-  'sowing / seedling (0-15 days)': 'ಬಿತ್ತನೆ ಹಂತ (0-15 ದಿನಗಳು)',
-  'seedling': 'ಸಸಿ ಹಂತ (0-15 ದಿನಗಳು)',
-  'vegetative': 'ಬೆಳವಣಿಗೆ ಹಂತ (15-45 ದಿನಗಳು)',
-  'vegetative (30 days)': 'ಬೆಳವಣಿಗೆ ಹಂತ (30 ದಿನಗಳು)',
-  'vegetative growth (15-45 days)': 'ಬೆಳವಣಿಗೆ ಹಂತ (15-45 ದಿನಗಳು)',
-  '30 days': 'ಬೆಳವಣಿಗೆ ಹಂತ (30 ದಿನಗಳು)',
-  'flowering': 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (45-65 ದಿನಗಳು)',
-  'flowering (45 days)': 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (45 ದಿನಗಳು)',
-  '45 days': 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (45 ದಿನಗಳು)',
-  'tasseling & flowering (45-65 days)': 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (45-65 ದಿನಗಳು)',
-  'grain filling': 'ಕಾಳು ತುಂಬುವ ಹಂತ (60 ದಿನಗಳು)',
-  'grain filling (60 days)': 'ಕಾಳು ತುಂಬುವ ಹಂತ (60 ದಿನಗಳು)',
-  '60 days': 'ಕಾಳು ತುಂಬುವ ಹಂತ (60 ದಿನಗಳು)',
-  'grain filling & maturity (65-90+ days)': 'ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ',
-  'harvest': 'ಕೊಯ್ಲು ಹಂತ',
-  'harvest stage': 'ಕೊಯ್ಲು ಹಂತ',
-  'maturity': 'ಕೊಯ್ಲು ಹಂತ',
+  'sowing': 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0–15 ದಿನಗಳು)',
+  'sowing / establishment': 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0–15 ದಿನಗಳು)',
+  'sowing / establishment stage': 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0–15 ದಿನಗಳು)',
+  'sowing (0-15 days)': 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0–15 ದಿನಗಳು)',
+  'sowing / seedling (0-15 days)': 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0–15 ದಿನಗಳು)',
+  'seedling': 'ಬಿತ್ತನೆ / ಸಸಿ ಹಂತ (0–15 ದಿನಗಳು)',
+  'vegetative': 'ಬೆಳವಣಿಗೆ ಹಂತ (16–45 ದಿನಗಳು)',
+  'vegetative stage': 'ಬೆಳವಣಿಗೆ ಹಂತ (16–45 ದಿನಗಳು)',
+  'vegetative growth (15-45 days)': 'ಬೆಳವಣಿಗೆ ಹಂತ (16–45 ದಿನಗಳು)',
+  'flowering': 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (46–65 ದಿನಗಳು)',
+  'flowering stage': 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (46–65 ದಿನಗಳು)',
+  'tasseling & flowering (45-65 days)': 'ಹೂವು ಮತ್ತು ತೆನೆ ಹಂತ (46–65 ದಿನಗಳು)',
+  'grain filling': 'ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ (66–90+ ದಿನಗಳು)',
+  'grain filling & maturity (65-90+ days)': 'ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ (66–90+ ದಿನಗಳು)',
+  'harvest': 'ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ (66–90+ ದಿನಗಳು)',
+  'harvest stage': 'ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ (66–90+ ದಿನಗಳು)',
+  'maturity': 'ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ (66–90+ ದಿನಗಳು)',
+  'maturity stage': 'ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ (66–90+ ದಿನಗಳು)',
 };
 
 export function localizeStage(stage?: string, lang: Lang = 'en'): string {
-  if (!stage) return lang === 'kn' ? 'ಬಿತ್ತನೆ ಹಂತ (0-15 ದಿನಗಳು)' : 'Sowing (0-15 days)';
+  if (!stage || !stage.trim()) {
+    return lang === 'kn' ? 'ಹಂತ ನಮೂದಿಸಿಲ್ಲ' : 'Stage not set';
+  }
+  const dasMatch = stage.match(/(\d+)\s*(?:days?|das|d\b|ದಿನ)/i);
+  if (dasMatch) {
+    const das = parseInt(dasMatch[1], 10);
+    const calc = detectMaizeGrowthStage({ daysAfterSowing: das });
+    if (calc) {
+      return lang === 'kn' ? `${calc.labelKn} (${das} ದಿನ)` : `${calc.labelEn} (${das} DAS)`;
+    }
+  }
   if (lang !== 'kn') return stage.replace(/\(.*\)/g, '').trim();
   const cleaned = stage.toLowerCase().trim();
   if (STAGE_MAP[cleaned]) return STAGE_MAP[cleaned];
@@ -335,54 +346,33 @@ export interface SowingStageCalc {
   labelEn: string;
 }
 
-export function calculateStageFromSowingDate(dateStr?: string): SowingStageCalc {
-  if (!dateStr) {
+export function calculateStageFromSowingDate(dateStr?: string, daysAfterSowing?: number | null, dasRecordedDate?: string): SowingStageCalc {
+  const detected = detectMaizeGrowthStage({
+    sowingDate: dateStr,
+    daysAfterSowing,
+    dasRecordedDate
+  });
+
+  if (!detected || detected.das === null) {
     return {
       daysElapsed: 0,
-      stageKey: 'Sowing',
-      stageIndex: 0,
-      labelKn: 'ಬಿತ್ತನೆ ಹಂತ (0-15 ದಿನಗಳು)',
-      labelEn: 'Sowing (0-15 days)'
+      stageKey: '',
+      stageIndex: -1,
+      labelKn: 'ಬಿತ್ತನೆ ದಿನಾಂಕ ನಮೂದಿಸಿಲ್ಲ',
+      labelEn: 'Sowing date not set'
     };
   }
-  const sowing = new Date(dateStr);
-  const today = new Date();
-  sowing.setHours(0, 0, 0, 0);
-  today.setHours(0, 0, 0, 0);
-  const diffTime = today.getTime() - sowing.getTime();
-  const days = Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24)));
 
-  if (days <= 15) {
-    return {
-      daysElapsed: days,
-      stageKey: 'Sowing',
-      stageIndex: 0,
-      labelKn: `ಬಿತ್ತನೆ ಹಂತ (${days} ದಿನ)`,
-      labelEn: `Sowing (${days}d)`
-    };
-  } else if (days <= 45) {
-    return {
-      daysElapsed: days,
-      stageKey: '30 days',
-      stageIndex: 1,
-      labelKn: `ಬೆಳವಣಿಗೆ ಹಂತ (${days} ದಿನ)`,
-      labelEn: `Vegetative (${days}d)`
-    };
-  } else if (days <= 65) {
-    return {
-      daysElapsed: days,
-      stageKey: '45 days',
-      stageIndex: 2,
-      labelKn: `ಹೂವು / ತೆನೆ ಹಂತ (${days} ದಿನ)`,
-      labelEn: `Flowering (${days}d)`
-    };
-  } else {
-    return {
-      daysElapsed: days,
-      stageKey: '60 days',
-      stageIndex: 3,
-      labelKn: `ಕಾಳು ತುಂಬುವ / ಕೊಯ್ಲು ಹಂತ (${days} ದಿನ)`,
-      labelEn: `Grain Filling / Harvest (${days}d)`
-    };
-  }
+  const stageIndex =
+    detected.stageId === 'sowing_establishment' ? 0 :
+    detected.stageId === 'vegetative' ? 1 :
+    detected.stageId === 'flowering' ? 2 : 3;
+
+  return {
+    daysElapsed: detected.das,
+    stageKey: `${detected.das} days`,
+    stageIndex,
+    labelKn: `${detected.labelKn} (${detected.das} ದಿನಗಳು)`,
+    labelEn: `${detected.labelEn} (${detected.das} DAS)`
+  };
 }

@@ -1,5 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { MaizeAdvisorCore } from '@advisor/core';
+import {
+  MaizeAdvisorCore,
+  calculateSowingDateFromDAS,
+  detectMaizeGrowthStage,
+  type AppState,
+  type SoilMoistureStatus
+} from '@advisor/core';
 import { MockGeminiPort } from '@advisor/core/src/network/ports';
 import { type NLUPort } from '@advisor/core/src/network/ports';
 
@@ -34,7 +40,7 @@ import {
   signOutSupabase,
   syncFarmerProfile
 } from './supabase';
-import { fetchLiveWeather, type WeatherData } from './weather';
+import { fetchLiveWeather, toCoreWeatherInput, type WeatherData } from './weather';
 import { Capacitor } from '@capacitor/core';
 
 function isMobileApp(): boolean {
@@ -259,16 +265,37 @@ export default function App() {
   const inputRef = useRef<HTMLInputElement>(null);
   const lastAdvisoryRef = useRef<any>(null);
 
-  const [appState, setAppState] = useState({
-    sessionId: 'web-session',
-    turnIndex: 0,
-    previousAdvisory: null as any,
-    pendingIntent: undefined as string | undefined,
-    farmerId: userProfile.farmerId || 'f_guest',
-    location: userProfile.location || 'Dharwad',
-    stage: userProfile.stage || 'Sowing',
-    weatherFeatures: { dToday: 60, forecastRain72h: 0 },
-    lang: 'kn' as Lang
+  const [appState, setAppState] = useState<AppState>(() => {
+    const initialIsGuest = Boolean(userProfile.isGuest || !userProfile.isLoggedIn);
+    const detected = detectMaizeGrowthStage({
+      sowingDate: userProfile.sowingDate,
+      daysAfterSowing: userProfile.daysAfterSowing,
+      dasRecordedDate: userProfile.dasRecordedDate,
+      stageOverride: userProfile.stage,
+      allowManualStageFallback: !initialIsGuest && !userProfile.sowingDate && userProfile.daysAfterSowing === undefined && Boolean(userProfile.stage)
+    });
+    return {
+      sessionId: 'web-session',
+      turnIndex: 0,
+      previousAdvisory: null,
+      pendingIntent: undefined,
+      pendingUtterance: undefined,
+      pendingClarificationType: undefined,
+      farmerId: userProfile.farmerId || 'guest_session',
+      isGuest: initialIsGuest,
+      requireSowingInfo: true,
+      location: userProfile.location || 'Dharwad',
+      stage: detected ? (detected.das !== null ? `${detected.das} days` : detected.labelEn) : '',
+      sowingDate: userProfile.sowingDate || '',
+      daysAfterSowing: userProfile.daysAfterSowing,
+      dasRecordedDate: userProfile.dasRecordedDate,
+      soil: userProfile.soil || 'Black Soil',
+      soilMoisture: userProfile.soilMoisture || 'unknown',
+      previousFertilizer: userProfile.previousFertilizer,
+      weatherFeatures: {},
+      weatherData: { isAvailable: false, source: 'unavailable' },
+      lang: 'kn' as Lang
+    };
   });
 
   // Keep appState.lang in sync with uiLang
@@ -292,11 +319,17 @@ export default function App() {
     try {
       const data = await fetchLiveWeather('Dharwad');
       setWeatherData(data);
+      const coreWeather = toCoreWeatherInput(data);
       setAppState(prev => ({
         ...prev,
+        weatherData: coreWeather,
         weatherFeatures: {
           ...prev.weatherFeatures,
-          forecastRain72h: data.forecastRain72h
+          forecastRain72h: data.forecastRain72h,
+          currentTempC: data.tempC,
+          humidityPct: data.humidity,
+          windKph: data.windKph,
+          weatherAvailable: coreWeather.isAvailable
         }
       }));
     } finally {
@@ -358,15 +391,51 @@ export default function App() {
     }
   }, [hasAppAccess, activeTab]);
 
-  // Sync user profile changes to appState
+  // Sync user profile changes to appState & auto-recalculate crop stage dynamically
   useEffect(() => {
+    const guestFlag = Boolean(userProfile.isGuest || !userProfile.isLoggedIn);
+    const detected = detectMaizeGrowthStage({
+      sowingDate: userProfile.sowingDate,
+      daysAfterSowing: userProfile.daysAfterSowing,
+      dasRecordedDate: userProfile.dasRecordedDate,
+      stageOverride: userProfile.stage,
+      allowManualStageFallback: !guestFlag && !userProfile.sowingDate && userProfile.daysAfterSowing === undefined && Boolean(userProfile.stage)
+    });
+    const computedStage = detected ? (detected.das !== null ? `${detected.das} days` : detected.labelEn) : '';
+
     setAppState(prev => ({
       ...prev,
       farmerId: userProfile.farmerId,
-      location: userProfile.location,
-      stage: userProfile.stage,
+      isGuest: guestFlag,
+      requireSowingInfo: true,
+      location: userProfile.location || 'Dharwad',
+      stage: computedStage,
+      sowingDate: userProfile.sowingDate || '',
+      daysAfterSowing: userProfile.daysAfterSowing,
+      dasRecordedDate: userProfile.dasRecordedDate,
+      soil: userProfile.soil || 'Black Soil',
+      soilMoisture: userProfile.soilMoisture || 'unknown',
+      previousFertilizer: userProfile.previousFertilizer,
     }));
   }, [userProfile]);
+
+  // Recalculate stage automatically when the calendar date changes
+  useEffect(() => {
+    let lastDate = new Date().toDateString();
+    const checkDateRollover = () => {
+      const currentDate = new Date().toDateString();
+      if (currentDate !== lastDate) {
+        lastDate = currentDate;
+        setUserProfile(prev => ({ ...prev }));
+      }
+    };
+    const interval = setInterval(checkDateRollover, 60000);
+    window.addEventListener('focus', checkDateRollover);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', checkDateRollover);
+    };
+  }, []);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -384,6 +453,16 @@ export default function App() {
     }
   }, [speech.interimTranscript, speech.isListening]);
 
+  const persistActiveProfile = async (updatedUser: UserProfileData) => {
+    setUserProfile(updatedUser);
+    if (updatedUser.isGuest || !updatedUser.isLoggedIn) {
+      sessionStorage.setItem(GUEST_SESSION_KEY, JSON.stringify({ ...updatedUser, isGuest: true, isLoggedIn: false }));
+    } else {
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedUser));
+      await syncFarmerProfile(updatedUser);
+    }
+  };
+
   const handleSend = async (text?: string, isFromSpeech = false) => {
     const msg = (text || input).trim();
     if (!msg || !isReady || isThinking) return;
@@ -399,13 +478,14 @@ export default function App() {
     setInput('');
     setIsThinking(true);
 
-    // Persist user interaction to Supabase asynchronously
+    // Persist user interaction to Supabase asynchronously (skips guests)
     logChatMessage(userProfile.farmerId, 'user', msg);
 
-    const currentState = {
+    const currentState: AppState = {
       ...appState,
       turnIndex: appState.turnIndex + 1,
       lang: uiLang,
+      weatherData: toCoreWeatherInput(weatherData),
       previousAdvisory: appState.previousAdvisory || lastAdvisoryRef.current
     };
 
@@ -417,36 +497,84 @@ export default function App() {
       }
       setAppState(currentState);
 
+      // Sync any newly extracted sowing date, DAS, soil, moisture, or fertilizer info back to active profile (guest -> sessionStorage only, registered -> profile)
+      if (
+        botRes.extractedSowing ||
+        currentState.soil !== userProfile.soil ||
+        currentState.soilMoisture !== userProfile.soilMoisture ||
+        currentState.previousFertilizer !== userProfile.previousFertilizer ||
+        currentState.location !== userProfile.location
+      ) {
+        const nextProfile: UserProfileData = {
+          ...userProfile,
+          location: currentState.location || userProfile.location,
+          soil: currentState.soil || userProfile.soil,
+          soilMoisture: currentState.soilMoisture || userProfile.soilMoisture,
+          previousFertilizer: currentState.previousFertilizer || userProfile.previousFertilizer,
+          sowingDate: botRes.extractedSowing?.sowingDate ?? userProfile.sowingDate,
+          daysAfterSowing: botRes.extractedSowing?.daysAfterSowing ?? userProfile.daysAfterSowing,
+          dasRecordedDate: botRes.extractedSowing?.dasRecordedDate ?? userProfile.dasRecordedDate,
+          stage: currentState.stage ?? userProfile.stage
+        };
+        await persistActiveProfile(nextProfile);
+      }
+
       let followUps = botRes.advisory?.suggestedFollowUps || [];
       if (!botRes.advisory && botRes.text) {
-        if (botRes.text.includes('Which district') || botRes.text.includes('stage') || botRes.text.includes('ಯಾವ ತಾಲೂಕು')) {
-           followUps = uiLang === 'kn' ? ['ಧಾರವಾಡ', 'ಹುಬ್ಬಳ್ಳಿ', '30 ದಿನಗಳು', 'ಬಿತ್ತನೆ ಹಂತ'] : ['Dharwad', 'Hubli', '30 days', 'Sowing'];
+        if (botRes.needsClarification === 'sowing_info') {
+          followUps = uiLang === 'kn'
+            ? ['10 ದಿನಗಳ ಹಿಂದೆ', '35 ದಿನಗಳ ಹಿಂದೆ', '55 ದಿನಗಳ ಹಿಂದೆ', '75 ದಿನಗಳ ಹಿಂದೆ']
+            : ['10 days ago', '35 days ago', '55 days ago', '75 days ago'];
+        } else if (botRes.needsClarification === 'soil_moisture') {
+          followUps = uiLang === 'kn'
+            ? ['ಮಣ್ಣು ಒಣಗಿದೆ', 'ಮಧ್ಯಮ ತೇವಾಂಶ', 'ಸಾಕಷ್ಟು ತೇವಾಂಶ ಇದೆ', 'ನೀರು ನಿಂತಿದೆ']
+            : ['Dry / low moisture', 'Moderate / slightly dry', 'Adequate / moist', 'Waterlogged'];
+        } else if (botRes.text.includes('Which district') || botRes.text.includes('ಯಾವ ತಾಲೂಕು')) {
+          followUps = uiLang === 'kn' ? ['ಧಾರವಾಡ', 'ಹುಬ್ಬಳ್ಳಿ', 'ಬೆಳಗಾವಿ'] : ['Dharwad', 'Hubli', 'Belagavi'];
         } else {
-           followUps = uiLang === 'kn' ? ['ನೀರಾವರಿ', 'ಕೀಟ ನಿಯಂತ್ರಣ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ'] : ['Irrigation', 'Pest Control', 'Fertilizer'];
+          followUps = uiLang === 'kn' ? ['ನೀರಾವರಿ', 'ಕೀಟ ನಿಯಂತ್ರಣ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ'] : ['Irrigation', 'Pest Control', 'Fertilizer'];
         }
       } else if (uiLang === 'kn' && followUps.length > 0) {
         const knMap: Record<string, string> = {
           'Why?': 'ಏಕೆ ಈ ಸಲಹೆ?',
           'What if it rains?': 'ಮಳೆ ಬಂದರೆ ಏನು ಮಾಡಬೇಕು?',
+          'What if it does not rain?': 'ಮಳೆ ಬರದಿದ್ದರೆ ಏನು ಮಾಡಬೇಕು?',
+          'What fertilizer at this stage?': 'ಈ ಹಂತದಲ್ಲಿ ಯಾವ ಗೊಬ್ಬರ ಹಾಕಬೇಕು?',
+          'How to check soil moisture?': 'ಮಣ್ಣಿನ ತೇವಾಂಶ ಹೇಗೆ ಪರೀಕ್ಷಿಸುವುದು?',
+          'Is there an organic alternative?': 'ಸಾವಯವ ಪರ್ಯಾಯ ಕ್ರಮ ಯಾವುದು?',
+          'My crop has 15% whorl damage': 'ನನ್ನ ಬೆಳೆಯಲ್ಲಿ 15% ಸುಳಿ ಹಾನಿ ಇದೆ',
+          'No pests seen': 'ಯಾವುದೇ ಕೀಟ ಕಂಡುಬಂದಿಲ್ಲ',
+          'Yes, basal fertilizer was applied': 'ಹೌದು, ಮೂಲ ಗೊಬ್ಬರ ಹಾಕಿದ್ದೇನೆ',
+          'No fertilizer applied yet': 'ಇನ್ನೂ ಗೊಬ್ಬರ ಹಾಕಿಲ್ಲ',
+          'Should I mix with DAP?': 'ಇದರೊಂದಿಗೆ DAP ಬೆರೆಸಬಹುದೇ?',
           'Alternative?': 'ಪರ್ಯಾಯ ಕ್ರಮ ಯಾವುದು?'
         };
         followUps = followUps.map(fu => knMap[fu] || fu);
       }
 
-      // Keep deterministic Kannada rule engine explanation for why/consequence/alternative
+      // Preserve deterministic structured advisories, clarification prompts, and scientific explanations.
+      // Only use Groq LLM for open-ended fallback queries where the core engine did not emit a structured advisory or prompt.
       let finalBotText = botRes.text;
-      const isScientificExplanation = botRes.text?.startsWith('💡') || msg.toLowerCase().includes('ಏಕೆ') || msg.toLowerCase().includes('ಯಾಕೆ') || msg.toLowerCase().includes('why') || msg.toLowerCase().includes('reason');
+      const shouldUseDeterministicCore = Boolean(
+        botRes.advisory ||
+        botRes.needsClarification ||
+        botRes.extractedSowing ||
+        botRes.text?.startsWith('💡') ||
+        botRes.text?.includes('Current Weather') ||
+        botRes.text?.includes('ಪ್ರಸ್ತುತ ಹವಾಮಾನ') ||
+        botRes.text?.includes('Rainfall Impact') ||
+        botRes.text?.includes('ಮಳೆ ಪ್ರಭಾವ')
+      );
 
-      if (!isScientificExplanation) {
+      if (!shouldUseDeterministicCore) {
         try {
           const history = messages.map(m => ({ role: m.sender, text: m.text }));
-          const ctxStr = botRes.advisory ? JSON.stringify(botRes.advisory) : (botRes.text || null);
-          const llmResponse = await callGroq(history, msg, ctxStr, uiLang);
+          const llmResponse = await callGroq(history, msg, botRes.text || null, uiLang);
           if (llmResponse) {
             finalBotText = llmResponse;
           }
         } catch (err) {
-          console.warn('Groq LLM failed, falling back to rule engine text', err);
+          console.warn('Groq LLM failed, falling back to core response', err);
         }
       }
 
@@ -460,7 +588,7 @@ export default function App() {
       };
       setMessages(m => [...m, botMsg]);
 
-      // Persist bot advisory to Supabase asynchronously
+      // Persist bot advisory to Supabase asynchronously (skips guests)
       logChatMessage(userProfile.farmerId, 'bot', finalBotText, botRes.advisory);
     } catch {
       setMessages(m => [
@@ -509,9 +637,19 @@ export default function App() {
         turnIndex: 0,
         previousAdvisory: null,
         pendingIntent: undefined,
+        pendingUtterance: undefined,
+        pendingClarificationType: undefined,
         farmerId: rememberedUser.farmerId,
+        isGuest: false,
         location: rememberedUser.location,
+        sowingDate: rememberedUser.sowingDate || '',
+        daysAfterSowing: rememberedUser.daysAfterSowing,
+        dasRecordedDate: rememberedUser.dasRecordedDate,
         stage: rememberedUser.stage,
+        soil: rememberedUser.soil,
+        soilMoisture: rememberedUser.soilMoisture || 'unknown',
+        previousFertilizer: rememberedUser.previousFertilizer,
+        pestObservation: undefined
       }));
       await syncFarmerProfile(rememberedUser);
       setActiveTab('home');
@@ -533,21 +671,21 @@ export default function App() {
       turnIndex: 0,
       previousAdvisory: null,
       pendingIntent: undefined,
+      pendingUtterance: undefined,
+      pendingClarificationType: undefined,
       farmerId: freshGuest.farmerId,
+      isGuest: true,
       location: freshGuest.location,
-      stage: freshGuest.stage,
+      sowingDate: '',
+      daysAfterSowing: undefined,
+      dasRecordedDate: undefined,
+      stage: '',
+      soil: freshGuest.soil,
+      soilMoisture: 'unknown',
+      previousFertilizer: undefined,
+      pestObservation: undefined
     }));
     setActiveTab('home');
-  };
-
-  const persistActiveProfile = async (updatedUser: UserProfileData) => {
-    setUserProfile(updatedUser);
-    if (updatedUser.isGuest || !updatedUser.isLoggedIn) {
-      sessionStorage.setItem(GUEST_SESSION_KEY, JSON.stringify({ ...updatedUser, isGuest: true, isLoggedIn: false }));
-    } else {
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedUser));
-      await syncFarmerProfile(updatedUser);
-    }
   };
 
   const handleUpdateProfile = async (updatedUser: UserProfileData) => {
@@ -557,14 +695,39 @@ export default function App() {
   const handleUpdateStage = (newStage: string) => {
     const updatedUser = { ...userProfile, stage: newStage };
     persistActiveProfile(updatedUser);
-    setAppState(prev => ({ ...prev, stage: newStage }));
   };
 
   const handleUpdateSowingDate = (newDate: string) => {
     const calc = calculateStageFromSowingDate(newDate);
-    const updatedUser = { ...userProfile, sowingDate: newDate, stage: calc.stageKey };
+    const updatedUser: UserProfileData = {
+      ...userProfile,
+      sowingDate: newDate,
+      daysAfterSowing: newDate ? calc.daysElapsed : undefined,
+      dasRecordedDate: newDate ? new Date().toISOString().split('T')[0] : undefined,
+      stage: calc.stageKey
+    };
     persistActiveProfile(updatedUser);
-    setAppState(prev => ({ ...prev, stage: calc.stageKey }));
+  };
+
+  const handleUpdateDAS = (das: number) => {
+    const clamped = Math.max(0, Math.min(150, Math.round(das)));
+    const derivedDate = calculateSowingDateFromDAS(clamped);
+    const updatedUser: UserProfileData = {
+      ...userProfile,
+      sowingDate: derivedDate,
+      daysAfterSowing: clamped,
+      dasRecordedDate: new Date().toISOString().split('T')[0],
+      stage: `${clamped} days`
+    };
+    persistActiveProfile(updatedUser);
+  };
+
+  const handleUpdateSoilMoisture = (moisture: SoilMoistureStatus) => {
+    const updatedUser: UserProfileData = {
+      ...userProfile,
+      soilMoisture: moisture
+    };
+    persistActiveProfile(updatedUser);
   };
 
   const handleAskFromHome = (query: string) => {
@@ -586,9 +749,19 @@ export default function App() {
       turnIndex: 0,
       previousAdvisory: null,
       pendingIntent: undefined,
+      pendingUtterance: undefined,
+      pendingClarificationType: undefined,
       farmerId: '',
+      isGuest: false,
       location: 'Dharwad',
-      stage: 'Sowing',
+      sowingDate: '',
+      daysAfterSowing: undefined,
+      dasRecordedDate: undefined,
+      stage: '',
+      soil: 'Black Soil',
+      soilMoisture: 'unknown',
+      previousFertilizer: undefined,
+      pestObservation: undefined
     }));
     setActiveTab('login');
   };
@@ -701,6 +874,7 @@ export default function App() {
               onAskTopic={handleAskFromHome}
               onUpdateStage={handleUpdateStage}
               onUpdateSowingDate={handleUpdateSowingDate}
+              onUpdateDAS={handleUpdateDAS}
               weatherData={weatherData}
               onRefreshWeather={() => refreshWeather()}
               isRefreshingWeather={isRefreshingWeather}
@@ -724,7 +898,7 @@ export default function App() {
               onUpdateProfile={handleUpdateProfile}
               onLogout={handleLogout}
               onGoToLogin={() => setActiveTab('login')}
-              weatherFeatures={appState.weatherFeatures}
+              weatherData={weatherData}
             />
           )}
 
@@ -817,6 +991,44 @@ export default function App() {
                 <div ref={messagesEndRef} />
               </div>
 
+              {/* Inline Quick Sowing Date Picker when AI asks for sowing date / DAS */}
+              {appState.pendingClarificationType === 'sowing_info' && !isThinking && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    padding: '10px 16px',
+                    background: 'var(--surface-card)',
+                    borderTop: '1px solid var(--border)',
+                    fontSize: '13px'
+                  }}
+                >
+                  <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                    🌱 {uiLang === 'kn' ? 'ಬಿತ್ತನೆ ದಿನಾಂಕ ಆರಿಸಿ (ಅಥವಾ ಕೆಳಗೆ ದಿನಗಳನ್ನು ಟೈಪ್ ಮಾಡಿ):' : 'Pick your sowing date (or type days ago below):'}
+                  </span>
+                  <input
+                    type="date"
+                    max={new Date().toISOString().split('T')[0]}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        handleSend(e.target.value);
+                      }
+                    }}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface-sunk)',
+                      color: 'var(--text-primary)',
+                      fontSize: '13px'
+                    }}
+                  />
+                </div>
+              )}
+
               {/* Chat Input */}
               <div className="chat-input-area">
                 <form className="chat-form" onSubmit={(e) => { e.preventDefault(); handleSend(); }}>
@@ -864,7 +1076,7 @@ export default function App() {
                   : (userProfile.name || (uiLang === 'kn' ? 'ರೈತರು' : 'Farmer'))}
               </p>
               <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary)' }}>
-                📍 {localizeLocation(userProfile.location || 'Dharwad', uiLang)} • 🌽 {localizeStage(userProfile.stage, uiLang)}
+                📍 {localizeLocation(userProfile.location || 'Dharwad', uiLang)} • 🌽 {localizeStage(appState.stage || userProfile.stage, uiLang)}
               </p>
               <button
                 onClick={() => setActiveTab('profile')}

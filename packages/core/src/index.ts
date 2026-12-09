@@ -1,261 +1,749 @@
 import { NLUInferenceEngine } from './nlu/inference';
 import { RuleEngine } from './reasoning/rules';
-import { irrigationRule } from './reasoning/irrigation';
-import { pestRule } from './reasoning/pest';
-import { fertilizerRule } from './reasoning/fertilizer';
 import { searchHybrid } from './retrieval/index';
-import type { Advisory, Lang } from './contracts/types';
-import { renderAdvisoryTemplate } from './expression/templates';
+import type {
+  Advisory,
+  AdvisoryInput,
+  CropStageResult,
+  Lang,
+  PestObservation,
+  PreviousFertilizerStatus,
+  SoilMoistureStatus,
+  WeatherAnalysis,
+  WeatherInput
+} from './contracts/types';
+import { renderAdvisoryTemplate, translateLocation } from './expression/templates';
 import { generateParaphrase } from './expression/generate';
 import { NullGenerationPort, NullNLUPort, type GenerationPort, type NLUPort } from './network/ports';
+import {
+  DEFAULT_MAIZE_STAGE_CONFIG,
+  calculateDASFromSowingDate,
+  calculateSowingDateFromDAS,
+  classifyStageFromDAS,
+  detectMaizeGrowthStage,
+  parseSowingInput
+} from './reasoning/cropStage';
+import { analyzeWeather } from './reasoning/weatherAnalysis';
+import { generateAllDashboardAdvisories, generateDynamicAdvisory } from './reasoning/advisoryEngine';
+
+export * from './contracts/types';
+export {
+  DEFAULT_MAIZE_STAGE_CONFIG,
+  calculateDASFromSowingDate,
+  calculateSowingDateFromDAS,
+  classifyStageFromDAS,
+  detectMaizeGrowthStage,
+  parseSowingInput,
+  analyzeWeather,
+  generateDynamicAdvisory,
+  generateAllDashboardAdvisories
+};
 
 export interface AppState {
-    sessionId: string;
-    turnIndex: number;
-    farmerId: string;
-    location?: string;
-    stage?: string;
-    weatherFeatures: Record<string, any>;
-    previousAdvisory: Advisory | null;
-    pendingIntent?: string;
-    lang?: Lang;
+  sessionId: string;
+  turnIndex: number;
+  farmerId: string;
+  isGuest?: boolean;
+  requireSowingInfo?: boolean;
+  location?: string;
+  stage?: string;
+  sowingDate?: string;
+  daysAfterSowing?: number | null;
+  dasRecordedDate?: string;
+  soil?: string;
+  soilMoisture?: SoilMoistureStatus;
+  previousFertilizer?: PreviousFertilizerStatus;
+  pestObservation?: PestObservation;
+  weatherFeatures: Record<string, any>;
+  weatherData?: WeatherInput;
+  previousAdvisory: Advisory | null;
+  pendingIntent?: string;
+  pendingUtterance?: string;
+  pendingClarificationType?: 'sowing_info' | 'soil_moisture' | 'pest_incidence' | 'previous_fertilizer' | 'location';
+  requireSoilMoistureInChat?: boolean;
+  lang?: Lang;
 }
 
 export interface CoreConfig {
-    generationEnabled: boolean;
-    generationPort: GenerationPort;
-    nluPort: NLUPort;
+  generationEnabled: boolean;
+  generationPort: GenerationPort;
+  nluPort: NLUPort;
+}
+
+export interface ProcessUtteranceResult {
+  text: string;
+  advisory: Advisory | null;
+  needsClarification?: 'sowing_info' | 'soil_moisture' | 'pest_incidence' | 'previous_fertilizer' | 'location';
+  extractedSowing?: {
+    sowingDate?: string;
+    daysAfterSowing?: number;
+    dasRecordedDate?: string;
+    stageResult?: CropStageResult | null;
+  };
 }
 
 const FOLLOW_UP_TRANSLATIONS_KN: Record<string, string> = {
-    'Why?': 'ಏಕೆ ಈ ಸಲಹೆ?',
-    'What if it rains?': 'ಮಳೆ ಬಂದರೆ ಏನು ಮಾಡಬೇಕು?',
-    'Alternative?': 'ಪರ್ಯಾಯ ಔಷಧಿ ಯಾವುದು?',
-    'Dharwad': 'ಧಾರವಾಡ',
-    'Hubli': 'ಹುಬ್ಬಳ್ಳಿ',
-    '30 days': '30 ದಿನಗಳು',
-    'Sowing': 'ಬಿತ್ತನೆ ಹಂತ',
-    'Irrigation': 'ನೀರಾವರಿ',
-    'Pest Control': 'ಕೀಟ ನಿಯಂತ್ರಣ',
-    'Fertilizer': 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ',
+  'Why?': 'ಏಕೆ ಈ ಸಲಹೆ?',
+  'What if it rains?': 'ಮಳೆ ಬಂದರೆ ಏನು ಮಾಡಬೇಕು?',
+  'What if it does not rain?': 'ಮಳೆ ಬರದಿದ್ದರೆ ಏನು ಮಾಡಬೇಕು?',
+  'What fertilizer at this stage?': 'ಈ ಹಂತದಲ್ಲಿ ಯಾವ ಗೊಬ್ಬರ ಹಾಕಬೇಕು?',
+  'How to check soil moisture?': 'ಮಣ್ಣಿನ ತೇವಾಂಶ ಹೇಗೆ ಪರೀಕ್ಷಿಸುವುದು?',
+  'Is there an organic alternative?': 'ಸಾವಯವ ಪರ್ಯಾಯ ಕ್ರಮ ಯಾವುದು?',
+  'My crop has 15% whorl damage': 'ನನ್ನ ಬೆಳೆಯಲ್ಲಿ 15% ಸುಳಿ ಹಾನಿ ಇದೆ',
+  'No pests seen': 'ಯಾವುದೇ ಕೀಟ ಕಂಡುಬಂದಿಲ್ಲ',
+  'Yes, basal fertilizer was applied': 'ಹೌದು, ಮೂಲ ಗೊಬ್ಬರ ಹಾಕಿದ್ದೇನೆ',
+  'No fertilizer applied yet': 'ಇನ್ನೂ ಗೊಬ್ಬರ ಹಾಕಿಲ್ಲ',
+  'Should I mix with DAP?': 'ಇದರೊಂದಿಗೆ DAP ಬೆರೆಸಬಹುದೇ?',
+  'Alternative?': 'ಪರ್ಯಾಯ ಔಷಧಿ ಯಾವುದು?',
+  'Dharwad': 'ಧಾರವಾಡ',
+  'Hubli': 'ಹುಬ್ಬಳ್ಳಿ',
+  'Irrigation': 'ನೀರಾವರಿ',
+  'Pest Control': 'ಕೀಟ ನಿಯಂತ್ರಣ',
+  'Fertilizer': 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ',
 };
 
+const ASK_SOWING_EN = `To provide accurate farming advice, I need to know the current growth stage of your maize crop.
+
+When did you sow your maize?
+
+You can provide either:
+1. Your sowing date.
+2. The number of days since sowing.`;
+
+const ASK_SOWING_KN = `ನಿಖರವಾದ ಕೃಷಿ ಸಲಹೆ ನೀಡಲು, ನಿಮ್ಮ ಮೆಕ್ಕೆಜೋಳ ಬೆಳೆಯ ಪ್ರಸ್ತುತ ಬೆಳವಣಿಗೆಯ ಹಂತವನ್ನು ನಾನು ತಿಳಿದುಕೊಳ್ಳಬೇಕು.
+
+ನೀವು ಮೆಕ್ಕೆಜೋಳವನ್ನು ಯಾವಾಗ ಬಿತ್ತನೆ ಮಾಡಿದ್ದೀರಿ?
+
+ನೀವು ಇವುಗಳಲ್ಲಿ ಒಂದನ್ನು ನೀಡಬಹುದು:
+1. ನಿಮ್ಮ ಬಿತ್ತನೆ ದಿನಾಂಕ.
+2. ಬಿತ್ತನೆ ಮಾಡಿ ಕಳೆದಿರುವ ದಿನಗಳ ಸಂಖ್ಯೆ (DAS).`;
+
 export class MaizeAdvisorCore {
-    private nlu: NLUInferenceEngine;
-    private ruleEngine: RuleEngine;
-    private config: CoreConfig;
+  private nlu: NLUInferenceEngine;
+  private ruleEngine: RuleEngine;
+  private config: CoreConfig;
 
-    constructor(config?: Partial<CoreConfig>) {
-        this.config = {
-            generationEnabled: config?.generationEnabled ?? false,
-            generationPort: config?.generationPort ?? new NullGenerationPort(),
-            nluPort: config?.nluPort ?? new NullNLUPort()
+  constructor(config?: Partial<CoreConfig>) {
+    this.config = {
+      generationEnabled: config?.generationEnabled ?? false,
+      generationPort: config?.generationPort ?? new NullGenerationPort(),
+      nluPort: config?.nluPort ?? new NullNLUPort()
+    };
+    this.nlu = new NLUInferenceEngine(this.config.nluPort);
+    this.ruleEngine = new RuleEngine();
+  }
+
+  async initialize() {
+    await this.nlu.initialize('mock_path.onnx');
+  }
+
+  private getResolvedStage(state: AppState): CropStageResult | null {
+    const allowManual =
+      state.isGuest || state.requireSowingInfo
+        ? false
+        : Boolean(state.stage && !state.sowingDate && state.daysAfterSowing === undefined);
+
+    return detectMaizeGrowthStage({
+      sowingDate: state.sowingDate,
+      daysAfterSowing: state.daysAfterSowing,
+      dasRecordedDate: state.dasRecordedDate,
+      stageOverride: state.stage,
+      allowManualStageFallback: allowManual
+    });
+  }
+
+  private getWeatherInput(state: AppState): WeatherInput | undefined {
+    if (state.weatherData) return state.weatherData;
+    const wf = state.weatherFeatures || {};
+    if (
+      wf.currentTempC !== undefined ||
+      wf.forecastRain72h !== undefined ||
+      wf.forecastRain24hMm !== undefined ||
+      wf.weatherAvailable !== undefined
+    ) {
+      return {
+        isAvailable: wf.weatherAvailable ?? true,
+        source: wf.weatherSource ?? (wf.weatherAvailable === false ? 'unavailable' : 'live'),
+        currentTempC: wf.currentTempC,
+        minTempC: wf.minTempC,
+        maxTempC: wf.maxTempC,
+        conditionText: wf.conditionText,
+        humidityPct: wf.humidityPct,
+        windKph: wf.windKph,
+        rainfallReceivedMm: wf.rainfallReceivedMm,
+        forecastRain24hMm: wf.forecastRain24hMm,
+        forecastRain48to72hMm: wf.forecastRain48to72hMm,
+        forecastRain72hMm: wf.forecastRain72h,
+        rainChance24h: wf.rainChance24h
+      };
+    }
+    return undefined;
+  }
+
+  private applyExtractedSlots(frame: any, state: AppState): boolean {
+    let stageUpdated = false;
+    const slots = frame.slots || {};
+
+    if (slots['location']?.value) {
+      state.location = String(slots['location'].value);
+    }
+    if (slots['soil']?.value) {
+      state.soil = String(slots['soil'].value);
+      state.weatherFeatures['soil'] = state.soil;
+    }
+    if (slots['soil_moisture']?.value) {
+      state.soilMoisture = slots['soil_moisture'].value as SoilMoistureStatus;
+    }
+    if (slots['sowing_info']?.value) {
+      const sInfo = slots['sowing_info'].value;
+      state.sowingDate = sInfo.sowingDate;
+      state.daysAfterSowing = sInfo.daysAfterSowing;
+      state.dasRecordedDate = sInfo.dasRecordedDate;
+      const calc = this.getResolvedStage(state);
+      if (calc) {
+        state.stage = calc.das !== null ? `${calc.das} days` : calc.labelEn;
+      }
+      stageUpdated = true;
+    } else if (slots['stage']?.value) {
+      const parsedFromSlot = parseSowingInput(String(slots['stage'].value), { allowBareNumber: true });
+      if (parsedFromSlot) {
+        state.sowingDate = parsedFromSlot.sowingDate;
+        state.daysAfterSowing = parsedFromSlot.daysAfterSowing;
+        state.dasRecordedDate = parsedFromSlot.dasRecordedDate;
+        state.stage = `${parsedFromSlot.daysAfterSowing} days`;
+        stageUpdated = true;
+      } else {
+        state.stage = String(slots['stage'].value);
+      }
+    }
+
+    if (slots['pest_incidence'] !== undefined) {
+      state.pestObservation = {
+        ...(state.pestObservation || {}),
+        pestName: 'Fall Armyworm',
+        incidencePct: Number(slots['pest_incidence'].value),
+        symptomsObserved: Number(slots['pest_incidence'].value) > 0
+      };
+    } else if (slots['pest_symptoms'] !== undefined) {
+      state.pestObservation = {
+        ...(state.pestObservation || {}),
+        pestName: 'Fall Armyworm',
+        symptomsObserved: Boolean(slots['pest_symptoms'].value)
+      };
+    }
+
+    if (slots['previous_fertilizer_none']?.value) {
+      state.previousFertilizer = {
+        basalApplied: false,
+        firstTopDressApplied: false,
+        secondTopDressApplied: false
+      };
+    } else {
+      if (slots['basal_applied']?.value) {
+        const cur = state.previousFertilizer || {};
+        state.previousFertilizer = {
+          ...cur,
+          basalApplied: true,
+          firstTopDressApplied: cur.firstTopDressApplied ?? (slots['first_top_dress_applied']?.value ? true : false)
         };
-        this.nlu = new NLUInferenceEngine(this.config.nluPort);
-        this.ruleEngine = new RuleEngine();
-        this.ruleEngine.registerRule(irrigationRule);
-        this.ruleEngine.registerRule(pestRule);
-        this.ruleEngine.registerRule(fertilizerRule);
+      }
+      if (slots['first_top_dress_applied']?.value) {
+        state.previousFertilizer = { ...(state.previousFertilizer || {}), basalApplied: true, firstTopDressApplied: true };
+      }
+      if (slots['second_top_dress_applied']?.value) {
+        state.previousFertilizer = { ...(state.previousFertilizer || {}), basalApplied: true, firstTopDressApplied: true, secondTopDressApplied: true };
+      }
     }
 
-    async initialize() {
-        await this.nlu.initialize('mock_path.onnx');
+    return stageUpdated;
+  }
+
+  async processUtterance(utterance: string, state: AppState): Promise<ProcessUtteranceResult> {
+    const expectSowing = state.pendingClarificationType === 'sowing_info';
+    const expectSoilMoisture = state.pendingClarificationType === 'soil_moisture';
+    const frame = await this.nlu.predict(utterance, { expectSowingInfo: expectSowing, expectSoilMoisture });
+
+    const hasKannadaChar = /[\u0C80-\u0CFF]/.test(utterance);
+    const effectiveLang: Lang = (hasKannadaChar || state.lang === 'kn' || frame.lang === 'kn') ? 'kn' : 'en';
+
+    // Always extract & apply any farm/sowing slots present in the utterance
+    const stageWasJustProvided = this.applyExtractedSlots(frame, state);
+    let extractedSowingResult: ProcessUtteranceResult['extractedSowing'] = undefined;
+    if (stageWasJustProvided) {
+      extractedSowingResult = {
+        sowingDate: state.sowingDate,
+        daysAfterSowing: state.daysAfterSowing ?? undefined,
+        dasRecordedDate: state.dasRecordedDate,
+        stageResult: this.getResolvedStage(state)
+      };
     }
 
-    async processUtterance(utterance: string, state: AppState): Promise<{ text: string; advisory: Advisory | null }> {
-        // 1. UNDERSTANDING (NLU)
-        const frame = await this.nlu.predict(utterance);
-
-        // Determine effective language: prioritize user's active UI language or Kannada script detection
-        const hasKannadaChar = /[\u0C80-\u0CFF]/.test(utterance);
-        const effectiveLang: Lang = (hasKannadaChar || state.lang === 'kn' || frame.lang === 'kn') ? 'kn' : 'en';
-
-        // 3. OOD / Fallback Logic (T5.3)
-        if (frame.intent === 'unknown' || frame.intentConfidence < 0.6) {
-            const fallbackText = effectiveLang === 'kn'
-                ? "ನಾನು ನಿಮಗೆ ಮೆಕ್ಕೆಜೋಳದ ನೀರಾವರಿ ಯೋಜನೆ, ಕೀಟ ನಿಯಂತ್ರಣ (ಲದ್ದಿ ಹುಳು), ಮತ್ತು ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣದ ಬಗ್ಗೆ ಸಲಹೆ ನೀಡಬಲ್ಲೆ. ಇವುಗಳಲ್ಲಿ ಯಾವುದರ ಬಗ್ಗೆ ತಿಳಿಯಲು ಬಯಸುತ್ತೀರಿ?"
-                : "I can help you with irrigation planning, pest control (like Fall Armyworm), and fertilizer application. Would you like to ask about one of those?";
-            return { text: fallbackText, advisory: null };
-        }
-
-        // 4. Handle info provisioning (Clarification responses)
-        if (frame.intent === 'provide_info') {
-            if (frame.slots && frame.slots['location']) state.location = frame.slots['location'].value as string;
-            if (frame.slots && frame.slots['stage']) state.stage = frame.slots['stage'].value as string;
-            if (frame.slots && frame.slots['soil']) state.weatherFeatures['soil'] = frame.slots['soil'].value;
-
-            if (state.pendingIntent) {
-                frame.intent = state.pendingIntent as any; // Resume pending goal
-                state.pendingIntent = undefined; // Clear it
-            } else {
-                return { text: effectiveLang === 'kn' ? "ಧನ್ಯವಾದಗಳು. ಈಗ ನಿಮ್ಮ ಪ್ರಶ್ನೆಯನ್ನು ಕೇಳಿ." : "Thanks for the information. What is your question?", advisory: null };
-            }
-        }
-
-        // Handle meta-intents first
-        if (frame.intent === 'greeting_smalltalk') {
-            return { text: effectiveLang === 'kn' ? 
-                "ನಮಸ್ಕಾರ! ನೀವು ಕನ್ನಡದಲ್ಲಿಯೂ ಪ್ರಶ್ನೆಗಳನ್ನು ಕೇಳಬಹುದು. ಮೆಕ್ಕೆಜೋಳದ ಕೀಟ, ರಸಗೊಬ್ಬರ, ಮತ್ತು ನೀರಿನ ನಿರ್ವಹಣೆ ಬಗ್ಗೆ ನಾನು ಸಹಾಯ ಮಾಡುತ್ತೇನೆ." : 
-                "Hello! I can answer your questions in English or Kannada. Ask me about irrigation, pests, or fertilizers for your maize crop.", advisory: null };
-        }
-        if (frame.intent === 'explain_why') {
-            let adv = state.previousAdvisory;
-            if (!adv) {
-                try {
-                    const dummyFrame = { intent: 'irrigation_advice', intentConfidence: 1.0, slots: {}, lang: effectiveLang };
-                    adv = this.ruleEngine.evaluate(dummyFrame, {
-                        ...state.weatherFeatures,
-                        location: state.location,
-                        stage: state.stage
-                    });
-                    state.previousAdvisory = adv;
-                } catch {
-                    // Fallback to default
-                }
-            }
-            if (adv) {
-                if (effectiveLang === 'kn') {
-                    if (adv.intent === 'irrigation_advice') {
-                        const depl = adv.facts.find(f => f.label === 'Depletion')?.value || '1';
-                        const rain = adv.facts.find(f => f.label === 'Forecast Rain' || f.label === 'Forecast Rain (72h)')?.value || '0';
-                        if (adv.headline === 'WAIT') {
-                            return {
-                                text: `💡 **ಸಲಹೆಯ ವೈಜ್ಞಾನಿಕ ವಿವರಣೆ (ಏಕೆ ಕಾಯಬೇಕು?):**\n\n- ನಿಮ್ಮ ಹೊಲದ ಮಣ್ಣಿನಲ್ಲಿ ನೀರಿನ ಕೊರತೆ ಕೇವಲ **${depl} ಮಿ.ಮೀ** ಇದೆ.\n- ಮೆಕ್ಕೆಜೋಳದ ಸುರಕ್ಷಿತ ತೇವಾಂಶ ಮಿತಿ (MAD) **55 ಮಿ.ಮೀ** ವರೆಗೆ ಇರುತ್ತದೆ.\n- ಮುಂದಿನ 72 ಗಂಟೆಗಳಲ್ಲಿ **${rain} ಮಿ.ಮೀ** ಮಳೆಯ ಮುನ್ಸೂಚನೆ ಇದೆ.\n\nಆದ್ದರಿಂದ ಮಣ್ಣಿನಲ್ಲಿ ಬೆಳೆಯ ಬೆಳವಣಿಗೆಗೆ ಸಾಕಷ್ಟು ತೇವಾಂಶವಿರುವುದರಿಂದ ಈಗ ನೀರುಣಿಸುವ ಅಗತ್ಯವಿಲ್ಲ. ಹೆಚ್ಚು ನೀರು ಹಾಕಿದರೆ ಬೇರು ಕೊಳೆಯುವ ಸಂಭವವಿರುತ್ತದೆ.`,
-                                advisory: null
-                            };
-                        } else {
-                            return {
-                                text: `💡 **ಸಲಹೆಯ ವೈಜ್ಞಾನಿಕ ವಿವರಣೆ (ಏಕೆ ನೀರು ಹಾಕಬೇಕು?):**\n\n- ನಿಮ್ಮ ಮಣ್ಣಿನಲ್ಲಿ ನೀರಿನ ಕೊರತೆ **${depl} ಮಿ.ಮೀ** ತಲುಪಿದ್ದು, ಸುರಕ್ಷಿತ ಮಿತಿಯನ್ನು (MAD) ಮೀರಿದೆ.\n- ಮುಂದಿನ ದಿನಗಳಲ್ಲಿ ಮಳೆಯಾಗುವ ಸಾಧ್ಯತೆ ಕಡಿಮೆ ಇರುವುದರಿಂದ, ಬೆಳೆಯ ಬೆಳವಣಿಗೆಗೆ ಧಕ್ಕೆಯಾಗದಂತೆ ತಕ್ಷಣ ನೀರುಣಿಸುವುದು ಅತ್ಯಗತ್ಯ.`,
-                                advisory: null
-                            };
-                        }
-                    } else if (adv.intent === 'pest_management') {
-                        return {
-                            text: `💡 **ಸಲಹೆಯ ವೈಜ್ಞಾನಿಕ ವಿವರಣೆ (ಕೀಟ ನಿಯಂತ್ರಣ):**\n\n- ಧಾರವಾಡ ಪ್ರದೇಶದಲ್ಲಿ ಲದ್ದಿ ಹುಳು (Fall Armyworm) ಬಾಧೆಯು ಆರ್ಥಿಕ ಹಾನಿ ಮಿತಿಯನ್ನು (10% ಎಲೆ ಹಾನಿ) ತಲುಪಿದೆ.\n- ಕೀಟವು ಸುಳಿ ಮತ್ತು ಎಲೆಗಳನ್ನು ತಿಂದು ಬೆಳೆಯನ್ನು ಹಾಳುಮಾಡುವುದನ್ನು ತಡೆಯಲು ತಕ್ಷಣ ಹೊಲ ಪರಿಶೀಲಿಸಿ, ಸ್ಥಳೀಯ ರೈತ ಸಂಪರ್ಕ ಕೇಂದ್ರ (RSK) ಸಲಹೆಯಂತೆ ಶಿಫಾರಸು ಮಾಡಿದ ಕೀಟನಾಶಕ ಸಿಂಪಡಿಸಬೇಕು.`,
-                            advisory: null
-                        };
-                    } else if (adv.intent === 'fertilizer_dose') {
-                        return {
-                            text: `💡 **ಸಲಹೆಯ ವೈಜ್ಞಾನಿಕ ವಿವರಣೆ (ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ):**\n\n- ಮೆಕ್ಕೆಜೋಳದ ಉತ್ತಮ ಇಳುವರಿಗಾಗಿ ಸಾರಜನಕ (ಯೂರಿಯಾ) ಅತ್ಯಂತ ಪ್ರಮುಖ ಪೋಷಕಾಂಶವಾಗಿದೆ.\n- ಬಿತ್ತನೆಯ 30-40 ದಿನಗಳ ಬೆಳವಣಿಗೆ ಹಂತದಲ್ಲಿ ಬೆಳೆಯು ವೇಗವಾಗಿ ಬೆಳೆಯುವುದರಿಂದ, ಈ ಸಮಯದಲ್ಲಿ ಮೊದಲ ಮೇಲುಗೊಬ್ಬರವನ್ನು ನೀಡಿದರೆ ಕಾಂಡ ಮತ್ತು ಎಲೆಗಳು ಬಲಗೊಳ್ಳುತ್ತವೆ.`,
-                            advisory: null
-                        };
-                    }
-                    const actionKn = adv.headline === 'WAIT' ? 'ಕಾಯಲು' : 'ಕ್ರಮ ಕೈಗೊಳ್ಳಲು';
-                    return { text: `💡 ನೀವು ${actionKn} ಸಲಹೆ ನೀಡಲಾಗಿದೆ ಏಕೆಂದರೆ ಮಣ್ಣು ಹಾಗೂ ಬೆಳೆಯ ಸ್ಥಿತಿಯ ವೈಜ್ಞಾನಿಕ ವಿಶ್ಲೇಷಣೆಯ ಪ್ರಕಾರ ಇದು ಅತ್ಯಂತ ಸೂಕ್ತ ಕ್ರಮವಾಗಿದೆ.`, advisory: null };
-                }
-                return { text: `You are advised to ${adv.headline} because ${adv.facts.map(f => `${f.label} is ${f.value}`).join(' and ')}.`, advisory: null };
-            }
-        }
-        if (frame.intent === 'alternative' && state.previousAdvisory) {
-            const prevIntent = state.previousAdvisory.intent;
-            if (prevIntent === 'pest_management') {
-                return { text: effectiveLang === 'kn'
-                    ? "ಸಾವಯವ ಪರ್ಯಾಯವಾಗಿ, ನೀವು ಪ್ರತಿ ಲೀಟರ್ ನೀರಿಗೆ 2 ಮಿ.ಲೀ ಬೇವಿನ ಎಣ್ಣೆ (10,000 ppm) ಅಥವಾ ಬ್ಯಾಸಿಲಸ್ ತುರಿಂಜಿಯೆನ್ಸಿಸ್ (Bt) ಸೂತ್ರೀಕರಣವನ್ನು ಬಳಸಬಹುದು."
-                    : "For an organic alternative, you can use Neem oil (10,000 ppm) at 2 ml/litre of water or apply Bacillus thuringiensis (Bt) formulation.", advisory: null };
-            } else if (prevIntent === 'fertilizer_dose') {
-                return { text: effectiveLang === 'kn'
-                    ? "ಸಾವಯವ ಪರ್ಯಾಯಕ್ಕಾಗಿ, ರಾಸಾಯನಿಕ ಗೊಬ್ಬರಗಳ ಬದಲಾಗಿ ಕೊಟ್ಟಿಗೆ ಗೊಬ್ಬರ (FYM) ಅಥವಾ ಎರೆಹುಳು ಗೊಬ್ಬರವನ್ನು ಬಳಸಬಹುದು."
-                    : "For an organic approach, you can substitute chemical fertilizers with Farm Yard Manure (FYM) or vermicompost, though it is best applied during field preparation rather than top-dressing.", advisory: null };
-            } else {
-                return { text: effectiveLang === 'kn'
-                    ? `ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮತ್ತು ಬೆಳೆ ಹಂತಕ್ಕೆ, ${state.previousAdvisory.headline} ಅತ್ಯಂತ ಸೂಕ್ತವಾದ ವೈಜ್ಞಾನಿಕ ಕ್ರಮವಾಗಿದೆ.`
-                    : `I'm sorry, based on the current weather and crop stage, ${state.previousAdvisory.headline} is the most scientifically sound action right now.`, advisory: null };
-            }
-        }
-        if (frame.intent === 'challenge' && state.previousAdvisory) {
-            return { text: effectiveLang === 'kn'
-                ? `ಹೌದು, ಈ ಸಲಹೆಯು ಧಾರವಾಡ ಕೃಷಿ ವಿಶ್ವವಿದ್ಯಾಲಯದ ಮಾರ್ಗಸೂಚಿಗಳು ಮತ್ತು ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮಾಹಿತಿಯನ್ನು ಕಟ್ಟುನಿಟ್ಟಾಗಿ ಆಧರಿಸಿದೆ.`
-                : `Yes, the advice to ${state.previousAdvisory.headline} is based strictly on local agronomic models and current data.`, advisory: null };
-        }
-        if (frame.intent === 'consequence' && state.previousAdvisory) {
-            const prevIntent = state.previousAdvisory.intent;
-            if (prevIntent === 'irrigation_advice') {
-                return { text: effectiveLang === 'kn'
-                    ? "ಗಮನಾರ್ಹ ಮಳೆ ಬಂದರೆ (10-15 ಮಿ.ಮೀ ಗಿಂತ ಹೆಚ್ಚು), ಮಣ್ಣಿನಲ್ಲಿ ತೇವಾಂಶ ಮರುಪೂರಣಗೊಳ್ಳುತ್ತದೆ ಮತ್ತು ನೀವು ನೀರಾವರಿಯನ್ನು 3-4 ದಿನ ಮುಂದೂಡಬಹುದು."
-                    : `If it rains significantly (more than 10-15mm), the soil moisture will be replenished and you can delay irrigation by 3-4 days.`, advisory: null };
-            } else if (prevIntent === 'pest_management') {
-                return { text: effectiveLang === 'kn'
-                    ? "ಭಾರಿ ಮಳೆಯು ಇತ್ತೀಚೆಗೆ ಸಿಂಪಡಿಸಿದ ಕೀಟನಾಶಕಗಳನ್ನು ತೊಳೆದುಹಾಕಬಹುದು. ಸಿಂಪಡಿಸುವ ಮೊದಲು ಮಳೆ ನಿಲ್ಲುವವರೆಗೆ ಕಾಯಿರಿ."
-                    : `Heavy rains can wash away recently applied pesticides, reducing their effectiveness. Wait for a clear window before spraying.`, advisory: null };
-            } else if (prevIntent === 'fertilizer_dose') {
-                return { text: effectiveLang === 'kn'
-                    ? "ಯೂರಿಯಾ ಹಾಕಿದ ನಂತರ ಸಾಧಾರಣ ಮಳೆ ಬಂದರೆ ರಸಗೊಬ್ಬರ ಬೇರುಗಳಿಗೆ ತಲುಪಲು ಸಹಾಯಕ. ಆದರೆ ಅತಿಯಾದ ಮಳೆಯಾದರೆ ಕೊಚ್ಚಿಹೋಗುವ ಸಂಭವವಿದೆ."
-                    : `Rain after applying urea is beneficial as it washes the fertilizer into the root zone. However, heavy downpours can cause leaching.`, advisory: null };
-            } else {
-                return { text: effectiveLang === 'kn'
-                    ? "ಹವಾಮಾನ ಬದಲಾವಣೆಗಳು ಯಾವುದೇ ಕೃಷಿ ಕ್ರಮದ ಮೇಲೆ ಪ್ರಭಾವ ಬೀರಬಹುದು. ಯಾವಾಗಲೂ ಮುನ್ಸೂಚನೆಯನ್ನು ಗಮನಿಸಿ."
-                    : `Weather changes can impact the effectiveness of any field intervention. Always check the forecast.`, advisory: null };
-            }
-        }
-        // Meta-intent without context — ask the user to start with a domain question first
-        if (['explain_why', 'alternative', 'challenge', 'consequence'].includes(frame.intent) && !state.previousAdvisory) {
-            return { text: effectiveLang === 'kn'
-                ? "ದಯವಿಟ್ಟು ಮೊದಲು ನೀರಾವರಿ, ಕೀಟ ಅಥವಾ ರಸಗೊಬ್ಬರದ ಬಗ್ಗೆ ಪ್ರಶ್ನೆ ಕೇಳಿ. ನಂತರ ನಾನು ಕಾರಣವನ್ನು ವಿವರಿಸಬಹುದು ಅಥವಾ ಪರ್ಯಾಯಗಳನ್ನು ಸೂಚಿಸಬಹುದು."
-                : "Could you first ask me a question about irrigation, pests, or fertilizer? Then I can explain my reasoning or suggest alternatives.", advisory: null };
-        }
-
-        // 2. REASONING (Rules + Retrieval)
-        const combinedFeatures = { ...state.weatherFeatures, location: state.location, stage: state.stage };
-        let advisory: Advisory | null = null;
-        try {
-            advisory = this.ruleEngine.evaluate(frame, combinedFeatures);
-        } catch (e: any) {
-            if (e.message?.startsWith('MISSING_FEATURE:')) {
-                const missingKey = e.message.split(':')[1];
-                state.pendingIntent = frame.intent; // Save the goal
-                if (missingKey.includes('soil')) {
-                    return { text: effectiveLang === 'kn' ? "ನಿಮ್ಮ ಜಮೀನಿನಲ್ಲಿ ಯಾವ ರೀತಿಯ ಮಣ್ಣು ಇದೆ? (ಉದಾಹರಣೆಗೆ: ಕೆಂಪು ಮಣ್ಣು, ಕಪ್ಪು ಮಣ್ಣು)" : "What type of soil do you have in your field? (e.g., red soil, black soil)", advisory: null };
-                }
-                if (missingKey.includes('location')) {
-                    return { text: effectiveLang === 'kn' ? "ನಿಮ್ಮ ಜಮೀನು ಯಾವ ತಾಲೂಕು/ಜಿಲ್ಲೆಯಲ್ಲಿದೆ?" : "Which district or location is your field in?", advisory: null };
-                }
-                if (missingKey.includes('stage')) {
-                    return { text: effectiveLang === 'kn' ? "ಮೆಕ್ಕೆಜೋಳ ಬಿತ್ತನೆ ಮಾಡಿ ಎಷ್ಟು ದಿನಗಳಾಗಿವೆ?" : "How many days has it been since you planted the maize?", advisory: null };
-                }
-                return { text: effectiveLang === 'kn' ? `ನನಗೆ ಹೆಚ್ಚಿನ ಮಾಹಿತಿ ಬೇಕು: ${missingKey}` : `I need more information about: ${missingKey}`, advisory: null };
-            }
-            throw e;
-        }
-        
-        let response = "";
-        if (advisory) {
-            state.previousAdvisory = advisory;
-            response = renderAdvisoryTemplate(advisory, state.sessionId, state.turnIndex, state.stage || '30 days', effectiveLang);
-            if (advisory.suggestedFollowUps && advisory.suggestedFollowUps.length > 0) {
-                const followUps = effectiveLang === 'kn'
-                    ? advisory.suggestedFollowUps.map(fu => FOLLOW_UP_TRANSLATIONS_KN[fu] || fu)
-                    : advisory.suggestedFollowUps;
-                const header = effectiveLang === 'kn' ? 'ಸೂಚಿಸಲಾದ ಮುಂದಿನ ಪ್ರಶ್ನೆಗಳು:' : 'Suggested Follow-ups:';
-                response += `\n\n---\n**${header}**\n${followUps.map(s => `- ${s}`).join('\n')}`;
-            }
-        } else {
-            const docs = searchHybrid(utterance, [1,0,0,0]);
-            if (docs.length > 0) {
-                response = docs[0].text_en;
-            } else {
-                response = effectiveLang === 'kn'
-                    ? "ನಾನು ನಿಮಗೆ ಮೆಕ್ಕೆಜೋಳದ ನೀರಾವರಿ ಯೋಜನೆ, ಕೀಟ ನಿಯಂತ್ರಣ (ಲದ್ದಿ ಹುಳು), ಮತ್ತು ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣದ ಬಗ್ಗೆ ಸಲಹೆ ನೀಡಬಲ್ಲೆ. ಇವುಗಳಲ್ಲಿ ಯಾವುದರ ಬಗ್ಗೆ ತಿಳಿಯಲು ಬಯಸುತ್ತೀರಿ?"
-                    : "I can help you with irrigation planning, pest control (like Fall Armyworm), and fertilizer application. Would you like to ask about one of those?";
-            }
-        }
-
-        // T4: Grounded Paraphrase Integration
-        if (this.config.generationEnabled) {
-            const docs = !advisory ? searchHybrid(utterance, [1,0,0,0]) : [];
-            const cardText = docs.length > 0 ? docs[0].text_en : null;
-            const paraphrase = await generateParaphrase(
-                this.config.generationPort,
-                advisory,
-                cardText,
-                frame.normalized,
-                [],
-                effectiveLang
-            );
-            if (paraphrase) {
-                response = paraphrase;
-            }
-        }
-
-        return { text: response, advisory };
+    // 1. OOD / Unknown handling
+    if (frame.intent === 'unknown' || frame.intentConfidence < 0.6) {
+      if (stageWasJustProvided && state.pendingIntent) {
+        frame.intent = state.pendingIntent as any;
+        state.pendingIntent = undefined;
+        state.pendingClarificationType = undefined;
+      } else {
+        const fallbackText = effectiveLang === 'kn'
+          ? 'ನಾನು ನಿಮಗೆ ಮೆಕ್ಕೆಜೋಳದ ನೀರಾವರಿ ಯೋಜನೆ, ಕೀಟ ನಿಯಂತ್ರಣ (ಲದ್ದಿ ಹುಳು), ಮತ್ತು ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣದ ಬಗ್ಗೆ ಸಲಹೆ ನೀಡಬಲ್ಲೆ. ಇವುಗಳಲ್ಲಿ ಯಾವುದರ ಬಗ್ಗೆ ತಿಳಿಯಲು ಬಯಸುತ್ತೀರಿ?'
+          : 'I can help you with irrigation planning, pest control (like Fall Armyworm), and fertilizer application. Would you like to ask about one of those?';
+        return { text: fallbackText, advisory: null, extractedSowing: extractedSowingResult };
+      }
     }
+
+    // 2. Greeting (does NOT ask for sowing date)
+    if (frame.intent === 'greeting_smalltalk') {
+      return {
+        text: effectiveLang === 'kn'
+          ? 'ನಮಸ್ಕಾರ! ನೀವು ಕನ್ನಡದಲ್ಲಿಯೂ ಪ್ರಶ್ನೆಗಳನ್ನು ಕೇಳಬಹುದು. ಮೆಕ್ಕೆಜೋಳದ ನೀರಾವರಿ, ಕೀಟ ನಿಯಂತ್ರಣ ಮತ್ತು ರಸಗೊಬ್ಬರದ ಬಗ್ಗೆ ನಾನು ಸಹಾಯ ಮಾಡುತ್ತೇನೆ.'
+          : 'Hello! I can answer your questions in English or Kannada. Ask me about irrigation, pests, or fertilizers for your maize crop.',
+        advisory: null,
+        extractedSowing: extractedSowingResult
+      };
+    }
+
+    // 3. Pure weather forecast query (does NOT require sowing date)
+    if (frame.intent === 'weather_query') {
+      const stageNow = this.getResolvedStage(state);
+      const weather = analyzeWeather(this.getWeatherInput(state), stageNow);
+      const loc = translateLocation(state.location || 'Dharwad', effectiveLang);
+      if (!weather.isAvailable) {
+        return {
+          text: effectiveLang === 'kn'
+            ? `**${loc} ಹವಾಮಾನ ಮಾಹಿತಿ**\n\nನೇರ ಹವಾಮಾನ ಮತ್ತು ಮಳೆ ಮುನ್ಸೂಚನೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಅಥವಾ ಸ್ಥಳೀಯ RSK ಹವಾಮಾನ ಸೂಚನೆ ಗಮನಿಸಿ.`
+            : `**${loc} Weather Status**\n\nLive weather and rainfall forecast data are currently unavailable. Please check your connection or local RSK weather bulletin.`,
+          advisory: null,
+          extractedSowing: extractedSowingResult
+        };
+      }
+      const stageNote = stageNow
+        ? (effectiveLang === 'kn'
+          ? `\n\n**ನಿಮ್ಮ ಬೆಳೆ ಹಂತ (${stageNow.labelKn}${stageNow.das !== null ? `, ${stageNow.das} ದಿನಗಳು` : ''}):** ${weather.leachingRisk ? 'ಭಾರಿ ಮಳೆ ಸಾಧ್ಯತೆ ಇರುವುದರಿಂದ ನೀರಾವರಿ ಮತ್ತು ಗೊಬ್ಬರವನ್ನು ಮುಂದೂಡಿ.' : 'ಈ ಹವಾಮಾನಕ್ಕೆ ಅನುಗುಣವಾಗಿ ನೀರಾವರಿ ಮತ್ತು ಕೀಟ ಪರಿಶೀಲನೆ ಮಾಡಿ.'}`
+          : `\n\n**Crop Stage Note (${stageNow.labelEn}${stageNow.das !== null ? `, ${stageNow.das} DAS` : ''}):** ${weather.leachingRisk ? 'Heavy rain forecast — hold irrigation, fertilizer, and foliar sprays.' : 'Plan irrigation and field scouting around these conditions.'}`)
+        : '';
+      return {
+        text: effectiveLang === 'kn'
+          ? `**${loc} ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮತ್ತು ಮುನ್ಸೂಚನೆ**\n\n- **ಪ್ರಸ್ತುತ ಹವಾಮಾನ:** ${weather.currentSummaryKn}\n- **ಮಳೆ ಮುನ್ಸೂಚನೆ:** ${weather.forecastSummaryKn}${stageNote}`
+          : `**${loc} Current Weather & Forecast**\n\n- **Current weather:** ${weather.currentSummaryEn}\n- **Expected rainfall:** ${weather.forecastSummaryEn}${stageNote}`,
+        advisory: null,
+        extractedSowing: extractedSowingResult
+      };
+    }
+
+    // 4. Info Provisioning (when user supplies sowing date, DAS, soil moisture, pest %, or fertilizer history)
+    let stageConfirmationPrefix = '';
+    if (frame.intent === 'provide_info') {
+      if (state.pendingIntent) {
+        const resolved = this.getResolvedStage(state);
+        if (stageWasJustProvided && resolved) {
+          const dasText = resolved.das !== null ? `${resolved.das} DAS` : resolved.rangeLabelEn;
+          const dasTextKn = resolved.das !== null ? `${resolved.das} ದಿನಗಳು` : resolved.rangeLabelKn;
+          stageConfirmationPrefix = effectiveLang === 'kn'
+            ? `ನಿಮ್ಮ ಮೆಕ್ಕೆಜೋಳವು ಪ್ರಸ್ತುತ **${resolved.labelKn} (${dasTextKn})** ಹಂತದಲ್ಲಿದೆ.\n\nಈಗ ನಿಮ್ಮ ಬೆಳೆಯ ಹಂತ, ಮಣ್ಣು ಮತ್ತು ಹವಾಮಾನದ ಆಧಾರದ ಮೇಲೆ ಸಲಹೆಯನ್ನು ನೀಡುತ್ತಿದ್ದೇನೆ:\n\n`
+            : `Your maize is currently in the **${resolved.labelEn} (${dasText})**.\n\nNow I can provide recommendations based on your crop stage, soil conditions, and weather conditions.\n\n`;
+        }
+        frame.intent = state.pendingIntent as any;
+        state.pendingIntent = undefined;
+        state.pendingClarificationType = undefined;
+      } else {
+        const resolved = this.getResolvedStage(state);
+        if (stageWasJustProvided && resolved) {
+          const dasText = resolved.das !== null ? `${resolved.das} DAS` : resolved.rangeLabelEn;
+          const dasTextKn = resolved.das !== null ? `${resolved.das} ದಿನಗಳು` : resolved.rangeLabelKn;
+          return {
+            text: effectiveLang === 'kn'
+              ? `ಧನ್ಯವಾದಗಳು! ನಿಮ್ಮ ಮೆಕ್ಕೆಜೋಳವು ಪ್ರಸ್ತುತ **${resolved.labelKn} (${dasTextKn})** ಹಂತದಲ್ಲಿದೆ. ಈಗ ನೀವು ನೀರಾವರಿ, ಕೀಟ ನಿಯಂತ್ರಣ ಅಥವಾ ರಸಗೊಬ್ಬರದ ಬಗ್ಗೆ ಕೇಳಬಹುದು.`
+              : `Thank you! Your maize is currently in the **${resolved.labelEn} (${dasText})**. Now you can ask about irrigation, Fall Armyworm pest control, or fertilizer for your crop.`,
+            advisory: null,
+            extractedSowing: extractedSowingResult
+          };
+        }
+        return {
+          text: effectiveLang === 'kn'
+            ? 'ಧನ್ಯವಾದಗಳು, ಮಾಹಿತಿಯನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ. ಈಗ ನಿಮ್ಮ ಪ್ರಶ್ನೆಯನ್ನು ಕೇಳಿ.'
+            : 'Thanks for updating your field details. What would you like to ask?',
+          advisory: null,
+          extractedSowing: extractedSowingResult
+        };
+      }
+    }
+
+    // 5. Meta-intents (explain_why, alternative, challenge, consequence)
+    if (frame.intent === 'explain_why') {
+      const adv = state.previousAdvisory;
+      if (adv) {
+        if (effectiveLang === 'kn') {
+          const exp = adv.explanationKn || adv.recommendationKn || '';
+          if (exp) {
+            return {
+              text: `💡 **ಸಲಹೆಯ ವೈಜ್ಞಾನಿಕ ವಿವರಣೆ:**\n\n${exp}`,
+              advisory: null,
+              extractedSowing: extractedSowingResult
+            };
+          }
+          return {
+            text: `💡 ಪ್ರಸ್ತುತ ಬೆಳೆ ಹಂತ ಮತ್ತು ಹವಾಮಾನ ವಿಶ್ಲೇಷಣೆಯ ಆಧಾರದ ಮೇಲೆ ಈ ಸಲಹೆ ನೀಡಲಾಗಿದೆ.`,
+            advisory: null,
+            extractedSowing: extractedSowingResult
+          };
+        }
+        const factSummary = adv.facts.slice(0, 4).map((f) => `${f.label} is ${f.value}`).join(' and ');
+        return {
+          text: `You are advised to ${adv.headline} because ${adv.explanationEn || factSummary}.`,
+          advisory: null,
+          extractedSowing: extractedSowingResult
+        };
+      }
+    }
+
+    if (frame.intent === 'alternative' && state.previousAdvisory) {
+      const prevIntent = state.previousAdvisory.intent;
+      if (prevIntent === 'pest_management') {
+        return {
+          text: effectiveLang === 'kn'
+            ? 'ಸಾವಯವ ಪರ್ಯಾಯವಾಗಿ: ಆರಂಭಿಕ ಹಂತದಲ್ಲಿ ಮೊಟ್ಟೆ ಗುಂಪುಗಳನ್ನು ಕೈಯಿಂದ ನಾಶಪಡಿಸಿ, ಎಕರೆಗೆ 4–5 ಫೆರೋಮೋನ್ ಬಲೆಗಳನ್ನು ಅಳವಡಿಸಿ, ಮತ್ತು ಪ್ರತಿ ಲೀಟರ್ ನೀರಿಗೆ 2 ಮಿ.ಲೀ ಬೇವಿನ ಎಣ್ಣೆ (10,000 ppm) ಅಥವಾ Bacillus thuringiensis (Bt) ಬಳಸಿ.'
+            : 'For an IPM/organic alternative: crush egg masses manually, install 4–5 pheromone traps/acre, and spray Neem oil (10,000 ppm) at 2 ml/litre or Bacillus thuringiensis (Bt) for young larvae.',
+          advisory: null,
+          extractedSowing: extractedSowingResult
+        };
+      }
+      if (prevIntent === 'fertilizer_dose') {
+        return {
+          text: effectiveLang === 'kn'
+            ? 'ಸಾವಯವ ಪರ್ಯಾಯವಾಗಿ: ರಾಸಾಯನಿಕ ಗೊಬ್ಬರವನ್ನು ಕಡಿಮೆ ಮಾಡಲು ಕೊಟ್ಟಿಗೆ ಗೊಬ್ಬರ (FYM) ಅಥವಾ ಎರೆಹುಳು ಗೊಬ್ಬರವನ್ನು ಭೂಮಿ ಸಿದ್ಧತೆ ವೇಳೆ ಬಳಸಬಹುದು; ಬೆಳೆ ಹಂತದಲ್ಲಿ ಜೀವಾಣು ಗೊಬ್ಬರ ಅಥವಾ RSK ಸಲಹೆಯಂತೆ ಪೋಷಕಾಂಶ ನೀಡಬಹುದು.'
+            : 'For an organic alternative, Farm Yard Manure (FYM) or vermicompost is best incorporated during land preparation, supplemented with biofertilizers or RSK-verified foliar nutrients.',
+          advisory: null,
+          extractedSowing: extractedSowingResult
+        };
+      }
+      return {
+        text: effectiveLang === 'kn'
+          ? `ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮತ್ತು ಬೆಳೆ ಹಂತಕ್ಕೆ, ${state.previousAdvisory.headline} ಅತ್ಯಂತ ಸೂಕ್ತವಾದ ವೈಜ್ಞಾನಿಕ ಕ್ರಮವಾಗಿದೆ.`
+          : `Based on the current weather and crop stage, ${state.previousAdvisory.headline} remains the most scientifically sound action right now.`,
+        advisory: null,
+        extractedSowing: extractedSowingResult
+      };
+    }
+
+    if (frame.intent === 'challenge' && state.previousAdvisory) {
+      return {
+        text: effectiveLang === 'kn'
+          ? 'ಹೌದು, ಈ ಸಲಹೆಯು ಧಾರವಾಡ ಕೃಷಿ ವಿಶ್ವವಿದ್ಯಾಲಯದ ಮಾರ್ಗಸೂಚಿಗಳು, ನಿಮ್ಮ ಬೆಳೆಯ ಹಂತ ಮತ್ತು ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮಾಹಿತಿಯನ್ನು ಕಟ್ಟುನಿಟ್ಟಾಗಿ ಆಧರಿಸಿದೆ.'
+          : `Yes, the advice to ${state.previousAdvisory.headline} is based strictly on local agronomic models, your maize growth stage, and current weather data.`,
+        advisory: null,
+        extractedSowing: extractedSowingResult
+      };
+    }
+
+    if (frame.intent === 'consequence') {
+      const stageNow = this.getResolvedStage(state);
+      // If Guest/missing sowing date asks "What should I do if it rains tomorrow?", ask sowing info first!
+      if (!stageNow && (state.isGuest || state.requireSowingInfo)) {
+        state.pendingIntent = 'consequence';
+        state.pendingUtterance = utterance;
+        state.pendingClarificationType = 'sowing_info';
+        return {
+          text: effectiveLang === 'kn' ? ASK_SOWING_KN : ASK_SOWING_EN,
+          advisory: null,
+          needsClarification: 'sowing_info',
+          extractedSowing: extractedSowingResult
+        };
+      }
+
+      const weather = analyzeWeather(this.getWeatherInput(state), stageNow);
+      const customText = buildRainfallImpactResponse(
+        stageNow,
+        weather,
+        state.previousAdvisory,
+        utterance,
+        effectiveLang
+      );
+      return {
+        text: `${stageConfirmationPrefix}${customText}`,
+        advisory: null,
+        extractedSowing: extractedSowingResult
+      };
+    }
+
+    if (['explain_why', 'alternative', 'challenge'].includes(frame.intent) && !state.previousAdvisory) {
+      return {
+        text: effectiveLang === 'kn'
+          ? 'ದಯವಿಟ್ಟು ಮೊದಲು ನೀರಾವರಿ, ಕೀಟ ಅಥವಾ ರಸಗೊಬ್ಬರದ ಬಗ್ಗೆ ಪ್ರಶ್ನೆ ಕೇಳಿ. ನಂತರ ನಾನು ಕಾರಣವನ್ನು ವಿವರಿಸಬಹುದು ಅಥವಾ ಪರ್ಯಾಯಗಳನ್ನು ಸೂಚಿಸಬಹುದು.'
+          : 'Could you first ask me a question about irrigation, pests, or fertilizer? Then I can explain my reasoning or suggest alternatives.',
+        advisory: null,
+        extractedSowing: extractedSowingResult
+      };
+    }
+
+    // 5b. For irrigation queries in chat: once stage is known, ask soil moisture if it is still unknown
+    if (frame.intent === 'irrigation_advice') {
+      const resolvedStage = this.getResolvedStage(state);
+      const hasExplicitDepletion = state.weatherFeatures?.dToday !== undefined && state.weatherFeatures?.dToday !== null;
+      const moistureMissing = !state.soilMoisture || state.soilMoisture === 'unknown';
+      if (resolvedStage && !hasExplicitDepletion && moistureMissing && state.requireSoilMoistureInChat !== false) {
+        state.pendingIntent = 'irrigation_advice';
+        state.pendingUtterance = utterance;
+        state.pendingClarificationType = 'soil_moisture';
+        const dasEn = resolvedStage.das !== null ? `${resolvedStage.das} DAS` : resolvedStage.rangeLabelEn;
+        const dasKn = resolvedStage.das !== null ? `${resolvedStage.das} ದಿನಗಳು` : resolvedStage.rangeLabelKn;
+        const askMoistureText = effectiveLang === 'kn'
+          ? `${stageConfirmationPrefix}ನಿಮ್ಮ ಮೆಕ್ಕೆಜೋಳವು ಪ್ರಸ್ತುತ **${resolvedStage.labelKn} (${dasKn})** ಹಂತದಲ್ಲಿದೆ.\n\nನಿಖರ ನೀರಾವರಿ ಸಲಹೆ ನೀಡುವ ಮೊದಲು, ನಿಮ್ಮ ಹೊಲದ ಮಣ್ಣಿನ ಪ್ರಸ್ತುತ ತೇವಾಂಶ ಸ್ಥಿತಿ ಹೇಗಿದೆ?\n1. ಮಣ್ಣು ಒಣಗಿದೆ (ತೇವಾಂಶ ಕಡಿಮೆ)\n2. ಮಧ್ಯಮ ತೇವಾಂಶ (ಸ್ವಲ್ಪ ಒಣಗುತ್ತಿದೆ)\n3. ಸಾಕಷ್ಟು ತೇವಾಂಶ ಇದೆ\n4. ನೀರು ನಿಂತಿದೆ (ಅತಿಯಾದ ತೇವಾಂಶ)`
+          : `${stageConfirmationPrefix}Your maize is currently in the **${resolvedStage.labelEn} (${dasEn})**.\n\nBefore I give an irrigation recommendation, what is the current soil moisture status in your field?\n1. Dry / low moisture\n2. Moderate / slightly dry\n3. Adequate / moist\n4. Waterlogged / standing water`;
+        return {
+          text: askMoistureText,
+          advisory: null,
+          needsClarification: 'soil_moisture',
+          extractedSowing: extractedSowingResult
+        };
+      }
+    }
+
+    // 6. Domain Reasoning (Irrigation, Pest Management, Fertilizer Dose)
+    const combinedFeatures = {
+      ...state.weatherFeatures,
+      weather: this.getWeatherInput(state),
+      location: state.location || 'Dharwad',
+      stage: state.stage,
+      sowingDate: state.sowingDate,
+      daysAfterSowing: state.daysAfterSowing,
+      dasRecordedDate: state.dasRecordedDate,
+      isGuest: state.isGuest,
+      requireSowingInfo: state.requireSowingInfo,
+      soil: state.soil || state.weatherFeatures?.soil,
+      soilMoisture: state.soilMoisture,
+      previousFertilizer: state.previousFertilizer,
+      pestObservation: state.pestObservation
+    };
+
+    let advisory: Advisory | null = null;
+    try {
+      advisory = this.ruleEngine.evaluate(frame, combinedFeatures);
+    } catch (e: any) {
+      if (e.message?.startsWith('MISSING_FEATURE:')) {
+        const missingKey = e.message.split(':')[1];
+        state.pendingIntent = frame.intent;
+        state.pendingUtterance = utterance;
+
+        if (missingKey.includes('stage')) {
+          state.pendingClarificationType = 'sowing_info';
+          return {
+            text: effectiveLang === 'kn' ? ASK_SOWING_KN : ASK_SOWING_EN,
+            advisory: null,
+            needsClarification: 'sowing_info',
+            extractedSowing: extractedSowingResult
+          };
+        }
+        if (missingKey.includes('location')) {
+          state.pendingClarificationType = 'location';
+          return {
+            text: effectiveLang === 'kn'
+              ? 'ನಿಮ್ಮ ಜಮೀನು ಯಾವ ತಾಲೂಕು/ಜಿಲ್ಲೆಯಲ್ಲಿದೆ?'
+              : 'Which district or location is your field in?',
+            advisory: null,
+            needsClarification: 'location',
+            extractedSowing: extractedSowingResult
+          };
+        }
+        if (missingKey.includes('soil')) {
+          state.pendingClarificationType = 'soil_moisture';
+          return {
+            text: effectiveLang === 'kn'
+              ? 'ನಿಮ್ಮ ಜಮೀನಿನಲ್ಲಿ ಯಾವ ರೀತಿಯ ಮಣ್ಣು ಇದೆ? (ಉದಾಹರಣೆಗೆ: ಕೆಂಪು ಮಣ್ಣು, ಕಪ್ಪು ಮಣ್ಣು)'
+              : 'What type of soil do you have in your field? (e.g., red soil, black soil)',
+            advisory: null,
+            extractedSowing: extractedSowingResult
+          };
+        }
+        return {
+          text: effectiveLang === 'kn' ? `ನನಗೆ ಹೆಚ್ಚಿನ ಮಾಹಿತಿ ಬೇಕು: ${missingKey}` : `I need more information about: ${missingKey}`,
+          advisory: null,
+          extractedSowing: extractedSowingResult
+        };
+      }
+      throw e;
+    }
+
+    let response = '';
+    if (advisory && advisory.templateId !== 'fallback') {
+      state.previousAdvisory = advisory;
+      // Preserve pendingIntent if advisory explicitly asks for field clarification (pest_incidence, previous_fertilizer, soil_moisture)
+      if (advisory.needsClarification && advisory.needsClarification.length > 0) {
+        const clarKey = advisory.needsClarification[0] as AppState['pendingClarificationType'];
+        state.pendingIntent = frame.intent;
+        state.pendingClarificationType = clarKey;
+      } else {
+        state.pendingIntent = undefined;
+        state.pendingClarificationType = undefined;
+      }
+      const body = renderAdvisoryTemplate(advisory, state.sessionId, state.turnIndex, state.stage || '', effectiveLang);
+      response = `${stageConfirmationPrefix}${body}`;
+      if (advisory.suggestedFollowUps && advisory.suggestedFollowUps.length > 0) {
+        const followUps = effectiveLang === 'kn'
+          ? advisory.suggestedFollowUps.map((fu) => FOLLOW_UP_TRANSLATIONS_KN[fu] || fu)
+          : advisory.suggestedFollowUps;
+        const header = effectiveLang === 'kn' ? 'ಸೂಚಿಸಲಾದ ಮುಂದಿನ ಪ್ರಶ್ನೆಗಳು:' : 'Suggested follow-up questions:';
+        response += `\n\n---\n**${header}**\n${followUps.map((s) => `- ${s}`).join('\n')}`;
+      }
+    } else {
+      const docs = searchHybrid(utterance, [1, 0, 0, 0]);
+      if (docs.length > 0) {
+        response = docs[0].text_en;
+      } else {
+        response = effectiveLang === 'kn'
+          ? 'ನಾನು ನಿಮಗೆ ಮೆಕ್ಕೆಜೋಳದ ನೀರಾವರಿ ಯೋಜನೆ, ಕೀಟ ನಿಯಂತ್ರಣ (ಲದ್ದಿ ಹುಳು), ಮತ್ತು ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣದ ಬಗ್ಗೆ ಸಲಹೆ ನೀಡಬಲ್ಲೆ. ಇವುಗಳಲ್ಲಿ ಯಾವುದರ ಬಗ್ಗೆ ತಿಳಿಯಲು ಬಯಸುತ್ತೀರಿ?'
+          : 'I can help you with irrigation planning, pest control (like Fall Armyworm), and fertilizer application. Would you like to ask about one of those?';
+      }
+    }
+
+    // Grounded paraphrase if explicitly enabled in CoreConfig
+    if (this.config.generationEnabled) {
+      const docs = !advisory ? searchHybrid(utterance, [1, 0, 0, 0]) : [];
+      const cardText = docs.length > 0 ? docs[0].text_en : null;
+      const paraphrase = await generateParaphrase(
+        this.config.generationPort,
+        advisory,
+        cardText,
+        frame.normalized,
+        [],
+        effectiveLang
+      );
+      if (paraphrase) {
+        response = paraphrase;
+      }
+    }
+
+    return {
+      text: response,
+      advisory: advisory && advisory.templateId !== 'fallback' ? advisory : null,
+      extractedSowing: extractedSowingResult
+    };
+  }
+}
+
+function buildRainfallImpactResponse(
+  stage: CropStageResult | null,
+  weather: WeatherAnalysis,
+  previousAdvisory: Advisory | null,
+  utterance: string,
+  lang: Lang
+): string {
+  const isKn = lang === 'kn';
+  const rain24 = weather.forecastRain24hMm ?? 0;
+  const rain72 = weather.forecastRain72hMm ?? 0;
+  const temp = weather.currentTempC;
+  const askingNoRain = /does not rain|doesn't rain|no rain|ಮಳೆ ಬರದಿದ್ದರೆ|ಮಳೆ ಇಲ್ಲದಿದ್ದರೆ/i.test(utterance);
+
+  const stageNameEn = stage ? `${stage.labelEn}${stage.das !== null ? ` (${stage.das} DAS)` : ''}` : 'Maize Crop';
+  const stageNameKn = stage ? `${stage.labelKn}${stage.das !== null ? ` (${stage.das} ದಿನಗಳು)` : ''}` : 'ಮೆಕ್ಕೆಜೋಳ';
+
+  const forecastLineEn = weather.isAvailable
+    ? `Live forecast: **${rain24} mm** in the next 24h | **${rain72} mm** over 72h${temp !== null ? ` | Current temp: **${temp}°C**` : ''}.`
+    : 'Live rainfall forecast is unavailable; verify local weather before taking field action.';
+  const forecastLineKn = weather.isAvailable
+    ? `ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮುನ್ಸೂಚನೆ: ಮುಂದಿನ 24 ಗಂಟೆಗಳಲ್ಲಿ **${rain24} ಮಿ.ಮೀ** | 72 ಗಂಟೆಗಳಲ್ಲಿ **${rain72} ಮಿ.ಮೀ** ಮಳೆ${temp !== null ? ` | ತಾಪಮಾನ: **${temp}°C**` : ''}.`
+    : 'ನೇರ ಮಳೆ ಮುನ್ಸೂಚನೆ ಲಭ್ಯವಿಲ್ಲ; ಯಾವುದೇ ಕ್ರಮದ ಮೊದಲು ಸ್ಥಳೀಯ ಹವಾಮಾನವನ್ನು ಪರಿಶೀಲಿಸಿ.';
+
+  const rainExpected = weather.isAvailable && (rain24 >= 5 || rain72 >= 10);
+  const heavyRainExpected = weather.isAvailable && (rain24 >= 15 || rain72 >= 25);
+
+  const bulletsEn: string[] = [];
+  const bulletsKn: string[] = [];
+
+  if (!stage || stage.stageId === 'sowing_establishment') {
+    if (askingNoRain || !rainExpected) {
+      bulletsEn.push(`**Seedbed & Irrigation (0–15 DAS):** ${weather.isAvailable ? `Only ${rain72} mm rain is forecast.` : ''} Check the top 5–7 cm soil; give only a light irrigation if dry so seeds germinate evenly without crusting or rotting.`);
+      bulletsEn.push('**Fertilizer:** Keep basal DAP/MOP placed near the seed row in moist soil; do NOT apply Urea top-dressing yet (wait until 20–25 DAS).');
+      bulletsEn.push('**Pest Scouting:** Dry warm spells favor early cutworm/FAW egg-laying — inspect seedlings (10 plants at 5 spots).');
+
+      bulletsKn.push(`**ಬೀಜ ಮೊಳಕೆ ಮತ್ತು ನೀರಾವರಿ (0–15 ದಿನ):** ${weather.isAvailable ? `ಮುಂದಿನ 72 ಗಂಟೆಗಳಲ್ಲಿ ಕೇವಲ ${rain72} ಮಿ.ಮೀ ಮಳೆ ನಿರೀಕ್ಷಿಸಲಾಗಿದೆ.` : ''} 5–7 ಸೆಂ.ಮೀ ಆಳದ ಮಣ್ಣು ಒಣಗಿದ್ದರೆ ಮಾತ್ರ ಹಗುರ ನೀರು ನೀಡಿ; ಭಾರಿ ನೀರಾವರಿ ಮಾಡಿದರೆ ಬೀಜ ಕೊಳೆಯಬಹುದು.`);
+      bulletsKn.push('**ರಸಗೊಬ್ಬರ:** ಬಿತ್ತನೆ ಮೂಲ ಗೊಬ್ಬರ (DAP/MOP) ಹಾಕದಿದ್ದರೆ ತೇವದ ಮಣ್ಣಿನಲ್ಲಿ ಬದಿಗೆ ಹಾಕಿ; 0–15 ದಿನಗಳಲ್ಲಿ ಯೂರಿಯಾ ಮೇಲುಗೊಬ್ಬರ ಹಾಕಬೇಡಿ.');
+      bulletsKn.push('**ಕೀಟ ಪರಿಶೀಲನೆ:** ಒಣ ಹವಾಮಾನದಲ್ಲಿ ಸಸಿ ಕತ್ತರಿಸುವ ಹುಳು ಮತ್ತು ಲದ್ದಿ ಹುಳು ಮೊಟ್ಟೆಗಳಿಗಾಗಿ ಹೊಲದ 5 ಕಡೆ ಸಸಿಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.');
+    } else {
+      bulletsEn.push(`**Drainage & Germination (0–15 DAS):** ${heavyRainExpected ? 'Heavy rain forecast risks seed rot and crusting.' : 'Expected rain will moisten the seedbed.'} Skip irrigation and open drainage furrows so water does not stagnate over young seedlings.`);
+      bulletsEn.push('**Fertilizer:** Delay any pending basal application until heavy downpours pass so nutrients do not wash away.');
+      bulletsEn.push('**Pest Management:** Do not spray during rain; re-inspect seedlings after rain stops.');
+
+      bulletsKn.push(`**ನೀರು ಬಸಿಗಾಲುವೆ ಮತ್ತು ಮೊಳಕೆ (0–15 ದಿನ):** ${heavyRainExpected ? 'ಭಾರಿ ಮಳೆಯಿಂದ ಬೀಜ ಕೊಳೆಯುವ ಮತ್ತು ಮಣ್ಣು ಗಟ್ಟಿಯಾಗುವ ಅಪಾಯವಿದೆ.' : 'ಮಳೆಯು ಮೊಳಕೆಗೆ ಪೂರಕ ತೇವಾಂಶ ನೀಡಲಿದೆ.'} ನೀರಾವರಿ ನಿಲ್ಲಿಸಿ ಸಸಿಗಳ ಬುಡದಲ್ಲಿ ನೀರು ನಿಲ್ಲದಂತೆ ಬಸಿಗಾಲುವೆ ತೆರೆಯಿರಿ.`);
+      bulletsKn.push('**ರಸಗೊಬ್ಬರ:** ಭಾರಿ ಮಳೆಯ ಮುನ್ನ ಮೂಲ ಗೊಬ್ಬರ ಹಾಕಬೇಡಿ; ಮಳೆ ನಿಂತು ಹದವಾದಾಗ ಹಾಕಿ.');
+      bulletsKn.push('**ಕೀಟ ನಿಯಂತ್ರಣ:** ಮಳೆಯ ಸಮಯದಲ್ಲಿ ಸಿಂಪಡಿಸಬೇಡಿ; ಮಳೆ ನಿಂತ ನಂತರ ಸಸಿಗಳನ್ನು ಮತ್ತೆ ಪರಿಶೀಲಿಸಿ.');
+    }
+  } else if (stage.stageId === 'vegetative') {
+    if (askingNoRain || !rainExpected) {
+      bulletsEn.push(`**Irrigation (16–45 DAS):** ${weather.isAvailable ? `Low rain (${rain72} mm in 72h)` : 'If rain fails'}, check soil at 15 cm depth; irrigate in furrows if soil crumbles dry, especially during hot days.`);
+      bulletsEn.push('**Fertilizer:** Vegetative Urea split (~25 kg/acre if not already applied) is safe only when root-zone soil has moisture — avoid applying onto dry soil.');
+      bulletsEn.push('**Pest Scouting:** Warm dry weather increases Fall Armyworm whorl damage; scout 50 plants before deciding on IPM or RSK-verified control.');
+
+      bulletsKn.push(`**ನೀರಾವರಿ (16–45 ದಿನ):** ${weather.isAvailable ? `ಮಳೆ ನಿರೀಕ್ಷೆ ಕಡಿಮೆ ಇದೆ (${rain72} ಮಿ.ಮೀ / 72 ಗಂ).` : 'ಮಳೆ ಬರದಿದ್ದರೆ'} 15 ಸೆಂ.ಮೀ ಆಳದ ಮಣ್ಣನ್ನು ಪರೀಕ್ಷಿಸಿ; ಮಣ್ಣು ಒಣಗಿದ್ದರೆ ಸಾಲುಗಳಲ್ಲಿ ನೀರು ಹಾಯಿಸಿ.`);
+      bulletsKn.push('**ರಸಗೊಬ್ಬರ:** ಈ ಹಂತದ ಯೂರಿಯಾ ಮೇಲುಗೊಬ್ಬರ ಬಾಕಿಯಿದ್ದರೆ ಮಣ್ಣಿನಲ್ಲಿ ತೇವಾಂಶ ಇದ್ದಾಗ ಮಾತ್ರ ಹಾಕಿ; ಒಣ ಮಣ್ಣಿನಲ್ಲಿ ಹಾಕಬೇಡಿ.');
+      bulletsKn.push('**ಕೀಟ ಪರಿಶೀಲನೆ:** ಒಣ ಮತ್ತು ಬೆಚ್ಚಗಿನ ಹವಾಮಾನದಲ್ಲಿ ಸುಳಿಯೊಳಗೆ ಲದ್ದಿ ಹುಳು ಬಾಧೆ ಹೆಚ್ಚಾಗಬಹುದು; 50 ಗಿಡಗಳನ್ನು ಪರಿಶೀಲಿಸಿ IPM ಕ್ರಮ ಅನುಸರಿಸಿ.');
+    } else {
+      bulletsEn.push(`**Irrigation (16–45 DAS):** Postpone irrigation because expected rain (${rain24} mm in 24h; ${rain72} mm in 72h) will replenish root-zone moisture.`);
+      bulletsEn.push('**Fertilizer:** Hold Urea top-dressing until rain stops — applying before rain causes nitrogen leaching and runoff.');
+      bulletsEn.push('**Pest Control:** Avoid foliar spraying if rain is expected within 6–24 hours; heavy rain helps wash young larvae, then re-scout the whorl.');
+
+      bulletsKn.push(`**ನೀರಾವರಿ (16–45 ದಿನ):** ಮುಂದಿನ ಮಳೆ (${rain24} ಮಿ.ಮೀ / 24 ಗಂ; ${rain72} ಮಿ.ಮೀ / 72 ಗಂ) ಮಣ್ಣಿನ ತೇವಾಂಶ ತುಂಬುವುದರಿಂದ ನೀರಾವರಿಯನ್ನು 3–4 ದಿನ ಮುಂದೂಡಿ.`);
+      bulletsKn.push('**ರಸಗೊಬ್ಬರ:** ಮಳೆ ಬರುವ ಮುನ್ನ ಯೂರಿಯಾ ಮೇಲುಗೊಬ್ಬರ ಹಾಕಬೇಡಿ (ಸಾರಜನಕ ಕೊಚ್ಚಿಹೋಗುತ್ತದೆ); ಮಳೆ ನಿಂತು ಹದ ತೇವಾಂಶ ಇದ್ದಾಗ ಹಾಕಿ.');
+      bulletsKn.push('**ಕೀಟ ನಿಯಂತ್ರಣ:** ಮಳೆಗೆ ಮುನ್ನ ಔಷಧಿ ಸಿಂಪಡಿಸಿದರೆ ತೊಳೆದುಹೋಗುತ್ತದೆ; ಮಳೆ ನಿಂತ ನಂತರ ಸುಳಿಯನ್ನು ಮತ್ತೆ ಪರಿಶೀಲಿಸಿ.');
+    }
+  } else if (stage.stageId === 'flowering') {
+    if (askingNoRain || !rainExpected) {
+      bulletsEn.push(`**Critical Water Stress Alert (46–65 DAS):** ${weather.isAvailable ? `Little or no rain is forecast (${rain72} mm in 72h).` : 'If rain does not occur,'} do NOT delay irrigation — tasseling and silking suffer severe barrenness if soil dries out.`);
+      bulletsEn.push('**Fertilizer:** Avoid heavy Urea after silking (>55 DAS); only apply a small pre-tassel supplement (~10 kg/acre Urea) if an earlier split was missed and soil is moist.');
+      bulletsEn.push('**Pollination & Pest Care:** Scout silks/tassels for FAW; avoid morning chemical sprays that harm pollinating bees.');
+
+      bulletsKn.push(`**ನಿರ್ಣಾಯಕ ನೀರಿನ ಎಚ್ಚರಿಕೆ (46–65 ದಿನ):** ${weather.isAvailable ? `ಮುಂದಿನ 72 ಗಂಟೆಗಳಲ್ಲಿ ಮಳೆ ಸಾಧ್ಯತೆ ಕಡಿಮೆ ಇದೆ (${rain72} ಮಿ.ಮೀ).` : 'ಮಳೆ ಬರದಿದ್ದರೆ'} ನೀರಾವರಿಯನ್ನು ತಡಮಾಡಬೇಡಿ — ಹೂವು ಮತ್ತು ರೇಷ್ಮೆ ಹಂತದಲ್ಲಿ ನೀರಿನ ಕೊರತೆಯಾದರೆ ತೆನೆಯಲ್ಲಿ ಕಾಳು ಕಟ್ಟುವುದಿಲ್ಲ.`);
+      bulletsKn.push('**ರಸಗೊಬ್ಬರ:** ರೇಷ್ಮೆ ಬಂದ ನಂತರ ಭಾರಿ ಯೂರಿಯಾ ಹಾಕಬೇಡಿ; ಹಿಂದಿನ ಕಂತು ತಪ್ಪಿದ್ದರೆ ಮಾತ್ರ ತೇವದ ಮಣ್ಣಿನಲ್ಲಿ ಸಣ್ಣ ಪ್ರಮಾಣ ನೀಡಬಹುದು.');
+      bulletsKn.push('**ಪರಾಗಸ್ಪರ್ಶ ಮತ್ತು ಕೀಟ ರಕ್ಷಣೆ:** ತೆನೆ/ರೇಷ್ಮೆಯಲ್ಲಿ ಕೀಟ ಗಮನಿಸಿ; ಜೇನುನೊಣಗಳ ರಕ್ಷಣೆಗಾಗಿ ಬೆಳಿಗ್ಗೆ ವೇಳೆ ರಾಸಾಯನಿಕ ಸಿಂಪಡಿಸಬೇಡಿ.');
+    } else {
+      bulletsEn.push(`**Irrigation & Storm Care (46–65 DAS):** Expected rain (${rain24} mm in 24h) reduces immediate irrigation need, but ensure drainage so water does not stagnate and cause stalk lodging during tasseling.`);
+      bulletsEn.push('**Fertilizer:** Do not broadcast fertilizer before rain; nitrogen after silking is not recommended anyway.');
+      bulletsEn.push('**Pest Control:** Pause spraying until rain passes and use evening/RSK-verified selective options only if threshold is crossed.');
+
+      bulletsKn.push(`**ಮಳೆ ಮತ್ತು ಬೆಳೆ ರಕ್ಷಣೆ (46–65 ದಿನ):** ನಿರೀಕ್ಷಿತ ಮಳೆ (${rain24} ಮಿ.ಮೀ / 24 ಗಂ) ಹೂವು ಹಂತದ ನೀರಿನ ಬೇಡಿಕೆಗೆ ಸಹಾಯಕ; ಆದರೆ ಭಾರಿ ಗಾಳಿ-ಮಳೆಯಿಂದ ಗಿಡ ಬೀಳದಂತೆ ಬಸಿಗಾಲುವೆ ನೋಡಿಕೊಳ್ಳಿ.`);
+      bulletsKn.push('**ರಸಗೊಬ್ಬರ:** ಮಳೆಯ ಮುನ್ನ ಗೊಬ್ಬರ ಹಾಕಬೇಡಿ; ರೇಷ್ಮೆ ಹಂತದ ನಂತರ ಯೂರಿಯಾ ಅಗತ್ಯವಿರುವುದಿಲ್ಲ.');
+      bulletsKn.push('**ಕೀಟ ನಿಯಂತ್ರಣ:** ಮಳೆ ನಿಂತ ನಂತರವೇ ಮತ್ತು ಪರಾಗಸ್ಪರ್ಶಕ್ಕೆ ತೊಂದರೆಯಾಗದಂತೆ ಸಂಜೆ ವೇಳೆ RSK ಸಲಹೆಯಂತೆ ಕ್ರಮ ಕೈಗೊಳ್ಳಿ.');
+    }
+  } else {
+    // Maturity Stage (66-90+ DAS, including 90-100+ DAS)
+    const das = stage.das ?? 75;
+    const harvestReady = das >= 85;
+    if (askingNoRain || !rainExpected) {
+      bulletsEn.push(`**Harvest & Dry-Down (${das} DAS):** ${weather.isAvailable ? `Dry weather ahead (${rain72} mm in 72h).` : 'In dry weather,'} ${harvestReady ? 'conditions are ideal for harvesting mature cobs and sun-drying grain cleanly.' : 'allow natural grain dry-down — no irrigation is needed near maturity.'}`);
+      bulletsEn.push('**Fertilizer:** No fertilizer is needed at Maturity Stage.');
+      bulletsEn.push('**Pest & Cob Care:** Avoid chemical sprays near harvest to prevent pesticide residues; harvest mature cobs promptly if cob tips show bird/insect entry.');
+
+      bulletsKn.push(`**ಕೊಯ್ಲು ಮತ್ತು ಕಾಳು ಒಣಗಿಸುವಿಕೆ (${das} ದಿನಗಳು):** ${weather.isAvailable ? `ಮುಂದಿನ 72 ಗಂಟೆಗಳಲ್ಲಿ ಒಣ ಹವಾಮಾನವಿದೆ (${rain72} ಮಿ.ಮೀ ಮಳೆ).` : 'ಮಳೆ ಇಲ್ಲದಿದ್ದರೆ'} ${harvestReady ? 'ಮಾಗಿದ ತೆನೆಗಳನ್ನು ಕೊಯ್ಲು ಮಾಡಲು ಮತ್ತು ಬಿಸಿಲಿನಲ್ಲಿ ಒಣಗಿಸಲು ಇದು ಅತ್ಯುತ್ತಮ ಸಮಯ.' : 'ಕಾಳುಗಳು ಸಹಜವಾಗಿ ಒಣಗಲು ಬಿಡಿ — ಈಗ ನೀರಾವರಿ ಅಗತ್ಯವಿಲ್ಲ.'}`);
+      bulletsKn.push('**ರಸಗೊಬ್ಬರ:** ಪಕ್ವತೆಯ/ಕೊಯ್ಲು ಹಂತದಲ್ಲಿ ಯಾವುದೇ ರಸಗೊಬ್ಬರ ಹಾಕುವ ಅಗತ್ಯವಿಲ್ಲ.');
+      bulletsKn.push('**ತೆನೆ ಸುರಕ್ಷತೆ:** ಕೊಯ್ಲಿಗೆ ಹತ್ತಿರ ಇರುವುದರಿಂದ ಕೀಟನಾಶಕ ಸಿಂಪಡಿಸಬೇಡಿ; ತೆನೆ ಬಲಿತಿದ್ದರೆ ತಡಮಾಡದೆ ಕೊಯ್ಲು ಮಾಡಿ.');
+    } else {
+      bulletsEn.push(`**Cob Rot & Lodging Protection (${das} DAS):** Rain is forecast (${rain24} mm in 24h; ${rain72} mm in 72h). Do NOT irrigate. ${harvestReady ? 'Harvest physiologically mature cobs BEFORE heavy rain hits and dry them under cover to prevent cob rot and grain sprouting.' : 'Ensure field drainage so standing water does not cause lodging or fungal ear rot.'}`);
+      bulletsEn.push('**Fertilizer:** Never apply fertilizer at Maturity Stage.');
+      bulletsEn.push('**Pest Control:** Do not spray pesticides close to harvest (Pre-Harvest Interval).');
+
+      bulletsKn.push(`**ತೆನೆ ಕೊಳೆಯುವಿಕೆ ಮತ್ತು ಗಿಡ ಬೀಳುವಿಕೆ ತಡೆ (${das} ದಿನಗಳು):** ಮಳೆ ಮುನ್ಸೂಚನೆ ಇದೆ (${rain24} ಮಿ.ಮೀ / 24 ಗಂ; ${rain72} ಮಿ.ಮೀ / 72 ಗಂ). ನೀರು ಹಾಕಬೇಡಿ. ${harvestReady ? 'ಭಾರಿ ಮಳೆ ಬರುವ ಮುನ್ನವೇ ಬಲಿತ ತೆನೆಗಳನ್ನು ಕೊಯ್ಲು ಮಾಡಿ ಒಣ ಸ್ಥಳದಲ್ಲಿ ಸಂಗ್ರಹಿಸಿ — ಇಲ್ಲದಿದ್ದರೆ ತೆನೆ ಕೊಳೆಯುವ ಅಥವಾ ಕಾಳು ಮೊಳಕೆಯೊಡೆಯುವ ಅಪಾಯವಿದೆ.' : 'ಜಮೀನಿನಲ್ಲಿ ನೀರು ನಿಂತು ಗಿಡ ಬೀಳದಂತೆ ಬಸಿಗಾಲುವೆಗಳನ್ನು ತೆರೆಯಿರಿ.'}`);
+      bulletsKn.push('**ರಸಗೊಬ್ಬರ:** ಈ ಪಕ್ವತೆಯ ಹಂತದಲ್ಲಿ ರಸಗೊಬ್ಬರ ಅಗತ್ಯವಿಲ್ಲ.');
+      bulletsKn.push('**ಕೀಟ ನಿಯಂತ್ರಣ:** ಕೊಯ್ಲು ಸಮೀಪವಿರುವುದರಿಂದ ಕೀಟನಾಶಕ ಸಿಂಪಡಿಸಬೇಡಿ.');
+    }
+  }
+
+  if (previousAdvisory) {
+    const prevEn = previousAdvisory.intent === 'irrigation_advice'
+      ? `Previous irrigation advice (${previousAdvisory.headline})`
+      : previousAdvisory.intent === 'pest_management'
+        ? `Previous pest advice (${previousAdvisory.headline})`
+        : `Previous fertilizer advice (${previousAdvisory.headline})`;
+    const prevKn = previousAdvisory.intent === 'irrigation_advice'
+      ? `ಹಿಂದಿನ ನೀರಾವರಿ ಸಲಹೆ (${previousAdvisory.headline})`
+      : previousAdvisory.intent === 'pest_management'
+        ? `ಹಿಂದಿನ ಕೀಟ ಸಲಹೆ (${previousAdvisory.headline})`
+        : `ಹಿಂದಿನ ಗೊಬ್ಬರ ಸಲಹೆ (${previousAdvisory.headline})`;
+    bulletsEn.push(`**Context Check:** Updated relative to your ${prevEn}.`);
+    bulletsKn.push(`**ಸಂದರ್ಭ ಸೂಚನೆ:** ನಿಮ್ಮ ${prevKn} ಆಧರಿಸಿ ಈ ಮಳೆ ಪರಿಣಾಮವನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.`);
+  }
+
+  if (isKn) {
+    return `**ಮಳೆ ಪ್ರಭಾವ ಸಲಹೆ – ${stageNameKn}**\n\n${forecastLineKn}\n\n${bulletsKn.map((b) => `- ${b}`).join('\n')}`;
+  }
+  return `**Rainfall Impact Advisory — ${stageNameEn}**\n\n${forecastLineEn}\n\n${bulletsEn.map((b) => `- ${b}`).join('\n')}`;
 }

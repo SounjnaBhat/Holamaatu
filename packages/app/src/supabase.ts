@@ -27,9 +27,10 @@ export function createEmptyProfile(): UserProfileData {
     email: '',
     phone: '',
     location: 'Dharwad',
-    stage: 'Sowing',
+    stage: '',
     soil: 'Black Soil',
     sowingDate: '',
+    soilMoisture: 'unknown',
     isLoggedIn: false,
     isGuest: false,
   };
@@ -42,9 +43,10 @@ export function createGuestProfile(): UserProfileData {
     email: '',
     phone: '',
     location: 'Dharwad',
-    stage: 'Sowing',
+    stage: '',
     soil: 'Black Soil',
     sowingDate: '',
+    soilMoisture: 'unknown',
     isLoggedIn: false,
     isGuest: true,
   };
@@ -146,7 +148,7 @@ export async function syncFarmerProfile(profile: UserProfileData): Promise<{ suc
       name: profile.name || 'Farmer',
       phone: profile.phone || null,
       location: profile.location || 'Dharwad',
-      stage: profile.stage || 'Sowing',
+      stage: profile.stage || '',
       soil: profile.soil || 'Black Soil',
       updated_at: new Date().toISOString()
     };
@@ -206,7 +208,7 @@ export async function fetchAuthenticatedFarmerProfile(expectedUserId?: string): 
         email: authUser.email || '',
         phone: meta.phone || '',
         location: meta.location || 'Dharwad',
-        stage: meta.stage || 'Sowing',
+        stage: meta.stage || '',
         soil: meta.soil || 'Black Soil',
         sowingDate: meta.sowingDate || '',
         isLoggedIn: true,
@@ -220,7 +222,7 @@ export async function fetchAuthenticatedFarmerProfile(expectedUserId?: string): 
       email: data.email || authUser.email || '',
       phone: data.phone || '',
       location: data.location || 'Dharwad',
-      stage: data.stage || 'Sowing',
+      stage: data.stage || '',
       soil: data.soil || 'Black Soil',
       sowingDate: data.sowing_date || '',
       isLoggedIn: true,
@@ -292,15 +294,16 @@ export async function signUpWithEmailPassword(params: {
     return { success: false, error: 'An account with this email already exists on this device. Please log in.' };
   }
 
-  const profile: UserProfileData = {
+    const profile: UserProfileData = {
     farmerId,
     name: cleanName,
     email: cleanEmail,
     phone: params.phone?.trim() || '',
     location: params.location || 'Dharwad',
-    stage: params.stage || 'Sowing',
+    stage: params.stage || '',
     soil: params.soil || 'Black Soil',
     sowingDate: params.sowingDate || '',
+    soilMoisture: 'unknown',
     isLoggedIn: true,
     isGuest: false,
   };
