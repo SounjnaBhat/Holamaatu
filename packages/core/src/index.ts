@@ -73,6 +73,8 @@ export interface CoreConfig {
 export interface ProcessUtteranceResult {
   text: string;
   advisory: Advisory | null;
+  isDeterministic?: boolean;
+  suggestedFollowUps?: string[];
   needsClarification?: 'sowing_info' | 'soil_moisture' | 'pest_incidence' | 'previous_fertilizer' | 'location';
   extractedSowing?: {
     sowingDate?: string;
@@ -299,6 +301,41 @@ export class MaizeAdvisorCore {
           ? 'ನಮಸ್ಕಾರ! ನೀವು ಕನ್ನಡದಲ್ಲಿಯೂ ಪ್ರಶ್ನೆಗಳನ್ನು ಕೇಳಬಹುದು. ಮೆಕ್ಕೆಜೋಳದ ನೀರಾವರಿ, ಕೀಟ ನಿಯಂತ್ರಣ ಮತ್ತು ರಸಗೊಬ್ಬರದ ಬಗ್ಗೆ ನಾನು ಸಹಾಯ ಮಾಡುತ್ತೇನೆ.'
           : 'Hello! I can answer your questions in English or Kannada. Ask me about irrigation, pests, or fertilizers for your maize crop.',
         advisory: null,
+        isDeterministic: true,
+        suggestedFollowUps: effectiveLang === 'kn'
+          ? ['ನೀರು ಹಾಕಬೇಕಾ?', 'ಕೀಟ ನಿಯಂತ್ರಣ', 'ಧಾರವಾಡ ಹವಾಮಾನ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ']
+          : ['Should I irrigate today?', 'Pest control', 'Dharwad weather', 'Fertilizer dose'],
+        extractedSowing: extractedSowingResult
+      };
+    }
+
+    // 2b. Soil moisture checking guide (can be asked anytime, even mid-irrigation clarification)
+    if (frame.intent === 'soil_moisture_guide') {
+      const stageNow = this.getResolvedStage(state);
+      const guideText = buildSoilMoistureGuideResponse(stageNow, state.soil, effectiveLang);
+      const moistureChips = effectiveLang === 'kn'
+        ? ['ಮಣ್ಣು ಒಣಗಿದೆ', 'ಮಧ್ಯಮ ತೇವಾಂಶ', 'ಸಾಕಷ್ಟು ತೇವಾಂಶ ಇದೆ', 'ನೀರು ನಿಂತಿದೆ']
+        : ['Dry / low moisture', 'Moderate / slightly dry', 'Adequate / moist', 'Waterlogged'];
+      return {
+        text: guideText,
+        advisory: null,
+        isDeterministic: true,
+        suggestedFollowUps: moistureChips,
+        extractedSowing: extractedSowingResult
+      };
+    }
+
+    // 2c. Fertilizer mixing guide ("Should I mix with DAP?")
+    if (frame.intent === 'fertilizer_mixing') {
+      const stageNow = this.getResolvedStage(state);
+      const mixText = buildFertilizerMixingResponse(stageNow, state.soil, effectiveLang);
+      return {
+        text: mixText,
+        advisory: null,
+        isDeterministic: true,
+        suggestedFollowUps: effectiveLang === 'kn'
+          ? ['ಈ ಹಂತದಲ್ಲಿ ಯಾವ ಗೊಬ್ಬರ ಹಾಕಬೇಕು?', 'ಮಳೆ ಬಂದರೆ ಏನು ಮಾಡಬೇಕು?', 'ಸಾವಯವ ಪರ್ಯಾಯ ಕ್ರಮ ಯಾವುದು?']
+          : ['What fertilizer at this stage?', 'What if it rains?', 'Is there an organic alternative?'],
         extractedSowing: extractedSowingResult
       };
     }
@@ -314,6 +351,10 @@ export class MaizeAdvisorCore {
             ? `**${loc} ಹವಾಮಾನ ಮಾಹಿತಿ**\n\nನೇರ ಹವಾಮಾನ ಮತ್ತು ಮಳೆ ಮುನ್ಸೂಚನೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ ಅಥವಾ ಸ್ಥಳೀಯ RSK ಹವಾಮಾನ ಸೂಚನೆ ಗಮನಿಸಿ.`
             : `**${loc} Weather Status**\n\nLive weather and rainfall forecast data are currently unavailable. Please check your connection or local RSK weather bulletin.`,
           advisory: null,
+          isDeterministic: true,
+          suggestedFollowUps: effectiveLang === 'kn'
+            ? ['ನೀರು ಹಾಕಬೇಕಾ?', 'ಕೀಟ ನಿಯಂತ್ರಣ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ']
+            : ['Should I irrigate today?', 'Pest control', 'Fertilizer dose'],
           extractedSowing: extractedSowingResult
         };
       }
@@ -327,6 +368,10 @@ export class MaizeAdvisorCore {
           ? `**${loc} ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮತ್ತು ಮುನ್ಸೂಚನೆ**\n\n- **ಪ್ರಸ್ತುತ ಹವಾಮಾನ:** ${weather.currentSummaryKn}\n- **ಮಳೆ ಮುನ್ಸೂಚನೆ:** ${weather.forecastSummaryKn}${stageNote}`
           : `**${loc} Current Weather & Forecast**\n\n- **Current weather:** ${weather.currentSummaryEn}\n- **Expected rainfall:** ${weather.forecastSummaryEn}${stageNote}`,
         advisory: null,
+        isDeterministic: true,
+        suggestedFollowUps: effectiveLang === 'kn'
+          ? ['ಮಳೆ ಬಂದರೆ ಏನು ಮಾಡಬೇಕು?', 'ನೀರು ಹಾಕಬೇಕಾ?', 'ಕೀಟ ನಿಯಂತ್ರಣ']
+          : ['What if it rains?', 'Should I irrigate today?', 'Pest control'],
         extractedSowing: extractedSowingResult
       };
     }
@@ -346,6 +391,17 @@ export class MaizeAdvisorCore {
         frame.intent = state.pendingIntent as any;
         state.pendingIntent = undefined;
         state.pendingClarificationType = undefined;
+      } else if (frame.slots?.['pest_incidence'] !== undefined || frame.slots?.['pest_symptoms'] !== undefined) {
+        frame.intent = 'pest_management';
+      } else if (
+        frame.slots?.['previous_fertilizer_none'] !== undefined ||
+        frame.slots?.['basal_applied'] !== undefined ||
+        frame.slots?.['first_top_dress_applied'] !== undefined ||
+        frame.slots?.['second_top_dress_applied'] !== undefined
+      ) {
+        frame.intent = 'fertilizer_dose';
+      } else if (frame.slots?.['soil_moisture'] !== undefined) {
+        frame.intent = 'irrigation_advice';
       } else {
         const resolved = this.getResolvedStage(state);
         if (stageWasJustProvided && resolved) {
@@ -356,6 +412,10 @@ export class MaizeAdvisorCore {
               ? `ಧನ್ಯವಾದಗಳು! ನಿಮ್ಮ ಮೆಕ್ಕೆಜೋಳವು ಪ್ರಸ್ತುತ **${resolved.labelKn} (${dasTextKn})** ಹಂತದಲ್ಲಿದೆ. ಈಗ ನೀವು ನೀರಾವರಿ, ಕೀಟ ನಿಯಂತ್ರಣ ಅಥವಾ ರಸಗೊಬ್ಬರದ ಬಗ್ಗೆ ಕೇಳಬಹುದು.`
               : `Thank you! Your maize is currently in the **${resolved.labelEn} (${dasText})**. Now you can ask about irrigation, Fall Armyworm pest control, or fertilizer for your crop.`,
             advisory: null,
+            isDeterministic: true,
+            suggestedFollowUps: effectiveLang === 'kn'
+              ? ['ನೀರು ಹಾಕಬೇಕಾ?', 'ಕೀಟ ನಿಯಂತ್ರಣ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ']
+              : ['Should I irrigate today?', 'Pest control', 'Fertilizer dose'],
             extractedSowing: extractedSowingResult
           };
         }
@@ -364,6 +424,10 @@ export class MaizeAdvisorCore {
             ? 'ಧನ್ಯವಾದಗಳು, ಮಾಹಿತಿಯನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ. ಈಗ ನಿಮ್ಮ ಪ್ರಶ್ನೆಯನ್ನು ಕೇಳಿ.'
             : 'Thanks for updating your field details. What would you like to ask?',
           advisory: null,
+          isDeterministic: true,
+          suggestedFollowUps: effectiveLang === 'kn'
+            ? ['ನೀರು ಹಾಕಬೇಕಾ?', 'ಕೀಟ ನಿಯಂತ್ರಣ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ']
+            : ['Should I irrigate today?', 'Pest control', 'Fertilizer dose'],
           extractedSowing: extractedSowingResult
         };
       }
@@ -397,31 +461,53 @@ export class MaizeAdvisorCore {
       }
     }
 
-    if (frame.intent === 'alternative' && state.previousAdvisory) {
-      const prevIntent = state.previousAdvisory.intent;
-      if (prevIntent === 'pest_management') {
+    if (frame.intent === 'alternative') {
+      const prevIntent = state.previousAdvisory?.intent;
+      if (prevIntent === 'pest_management' || (!prevIntent && /pest|faw|armyworm|ಕೀಟ|ಹುಳು/i.test(utterance))) {
         return {
           text: effectiveLang === 'kn'
             ? 'ಸಾವಯವ ಪರ್ಯಾಯವಾಗಿ: ಆರಂಭಿಕ ಹಂತದಲ್ಲಿ ಮೊಟ್ಟೆ ಗುಂಪುಗಳನ್ನು ಕೈಯಿಂದ ನಾಶಪಡಿಸಿ, ಎಕರೆಗೆ 4–5 ಫೆರೋಮೋನ್ ಬಲೆಗಳನ್ನು ಅಳವಡಿಸಿ, ಮತ್ತು ಪ್ರತಿ ಲೀಟರ್ ನೀರಿಗೆ 2 ಮಿ.ಲೀ ಬೇವಿನ ಎಣ್ಣೆ (10,000 ppm) ಅಥವಾ Bacillus thuringiensis (Bt) ಬಳಸಿ.'
             : 'For an IPM/organic alternative: crush egg masses manually, install 4–5 pheromone traps/acre, and spray Neem oil (10,000 ppm) at 2 ml/litre or Bacillus thuringiensis (Bt) for young larvae.',
           advisory: null,
+          isDeterministic: true,
+          suggestedFollowUps: effectiveLang === 'kn'
+            ? ['ನನ್ನ ಬೆಳೆಯಲ್ಲಿ 15% ಸುಳಿ ಹಾನಿ ಇದೆ', 'ಮಳೆ ಬಂದರೆ ಏನು ಮಾಡಬೇಕು?', 'ಕೀಟ ನಿಯಂತ್ರಣ']
+            : ['My crop has 15% whorl damage', 'What if it rains?', 'Pest control'],
           extractedSowing: extractedSowingResult
         };
       }
-      if (prevIntent === 'fertilizer_dose') {
+      if (prevIntent === 'fertilizer_dose' || (!prevIntent && /fert|urea|dap|ಗೊಬ್ಬರ|ಯೂರಿಯಾ/i.test(utterance))) {
         return {
           text: effectiveLang === 'kn'
             ? 'ಸಾವಯವ ಪರ್ಯಾಯವಾಗಿ: ರಾಸಾಯನಿಕ ಗೊಬ್ಬರವನ್ನು ಕಡಿಮೆ ಮಾಡಲು ಕೊಟ್ಟಿಗೆ ಗೊಬ್ಬರ (FYM) ಅಥವಾ ಎರೆಹುಳು ಗೊಬ್ಬರವನ್ನು ಭೂಮಿ ಸಿದ್ಧತೆ ವೇಳೆ ಬಳಸಬಹುದು; ಬೆಳೆ ಹಂತದಲ್ಲಿ ಜೀವಾಣು ಗೊಬ್ಬರ ಅಥವಾ RSK ಸಲಹೆಯಂತೆ ಪೋಷಕಾಂಶ ನೀಡಬಹುದು.'
             : 'For an organic alternative, Farm Yard Manure (FYM) or vermicompost is best incorporated during land preparation, supplemented with biofertilizers or RSK-verified foliar nutrients.',
           advisory: null,
+          isDeterministic: true,
+          suggestedFollowUps: effectiveLang === 'kn'
+            ? ['ಈ ಹಂತದಲ್ಲಿ ಯಾವ ಗೊಬ್ಬರ ಹಾಕಬೇಕು?', 'ಮಳೆ ಬಂದರೆ ಏನು ಮಾಡಬೇಕು?']
+            : ['What fertilizer at this stage?', 'What if it rains?'],
+          extractedSowing: extractedSowingResult
+        };
+      }
+      if (state.previousAdvisory) {
+        return {
+          text: effectiveLang === 'kn'
+            ? `ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮತ್ತು ಬೆಳೆ ಹಂತಕ್ಕೆ, ${state.previousAdvisory.headline} ಅತ್ಯಂತ ಸೂಕ್ತವಾದ ವೈಜ್ಞಾನಿಕ ಕ್ರಮವಾಗಿದೆ.`
+            : `Based on the current weather and crop stage, ${state.previousAdvisory.headline} remains the most scientifically sound action right now.`,
+          advisory: null,
+          isDeterministic: true,
           extractedSowing: extractedSowingResult
         };
       }
       return {
         text: effectiveLang === 'kn'
-          ? `ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮತ್ತು ಬೆಳೆ ಹಂತಕ್ಕೆ, ${state.previousAdvisory.headline} ಅತ್ಯಂತ ಸೂಕ್ತವಾದ ವೈಜ್ಞಾನಿಕ ಕ್ರಮವಾಗಿದೆ.`
-          : `Based on the current weather and crop stage, ${state.previousAdvisory.headline} remains the most scientifically sound action right now.`,
+          ? 'ಮೆಕ್ಕೆಜೋಳದಲ್ಲಿ ಸಾವಯವ ಪರ್ಯಾಯಗಳು:\n- **ಕೀಟ ನಿಯಂತ್ರಣಕ್ಕೆ:** ಫೆರೋಮೋನ್ ಬಲೆಗಳು (4–5/ಎಕರೆ), ಬೇವಿನ ಎಣ್ಣೆ (10,000 ppm, 2 ಮಿ.ಲೀ/ಲೀಟರ್) ಅಥವಾ Bt ಸಿಂಪಡಣೆ.\n- **ಪೋಷಕಾಂಶಗಳಿಗೆ:** ಕೊಟ್ಟಿಗೆ ಗೊಬ್ಬರ (FYM), ಎರೆಹುಳು ಗೊಬ್ಬರ ಮತ್ತು ಜೀವಾಣು ಗೊಬ್ಬರ (RSK ಸಲಹೆ ಪಡೆಯಿರಿ).'
+          : 'Organic alternatives in maize:\n- **For Pest Control (IPM):** Install 4–5 pheromone traps/acre, hand-crush egg masses, and use Neem oil (10,000 ppm at 2 ml/litre) or Bacillus thuringiensis (Bt).\n- **For Nutrients:** Incorporate Farm Yard Manure (FYM), vermicompost, or RSK-recommended biofertilizers.',
         advisory: null,
+        isDeterministic: true,
+        suggestedFollowUps: effectiveLang === 'kn'
+          ? ['ಕೀಟ ನಿಯಂತ್ರಣ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ', 'ನೀರು ಹಾಕಬೇಕಾ?']
+          : ['Pest control', 'Fertilizer dose', 'Should I irrigate today?'],
         extractedSowing: extractedSowingResult
       };
     }
@@ -432,6 +518,7 @@ export class MaizeAdvisorCore {
           ? 'ಹೌದು, ಈ ಸಲಹೆಯು ಧಾರವಾಡ ಕೃಷಿ ವಿಶ್ವವಿದ್ಯಾಲಯದ ಮಾರ್ಗಸೂಚಿಗಳು, ನಿಮ್ಮ ಬೆಳೆಯ ಹಂತ ಮತ್ತು ಪ್ರಸ್ತುತ ಹವಾಮಾನ ಮಾಹಿತಿಯನ್ನು ಕಟ್ಟುನಿಟ್ಟಾಗಿ ಆಧರಿಸಿದೆ.'
           : `Yes, the advice to ${state.previousAdvisory.headline} is based strictly on local agronomic models, your maize growth stage, and current weather data.`,
         advisory: null,
+        isDeterministic: true,
         extractedSowing: extractedSowingResult
       };
     }
@@ -446,6 +533,7 @@ export class MaizeAdvisorCore {
         return {
           text: effectiveLang === 'kn' ? ASK_SOWING_KN : ASK_SOWING_EN,
           advisory: null,
+          isDeterministic: true,
           needsClarification: 'sowing_info',
           extractedSowing: extractedSowingResult
         };
@@ -462,16 +550,24 @@ export class MaizeAdvisorCore {
       return {
         text: `${stageConfirmationPrefix}${customText}`,
         advisory: null,
+        isDeterministic: true,
+        suggestedFollowUps: effectiveLang === 'kn'
+          ? ['ನೀರು ಹಾಕಬೇಕಾ?', 'ಈ ಹಂತದಲ್ಲಿ ಯಾವ ಗೊಬ್ಬರ ಹಾಕಬೇಕು?', 'ಕೀಟ ನಿಯಂತ್ರಣ']
+          : ['Should I irrigate today?', 'What fertilizer at this stage?', 'Pest control'],
         extractedSowing: extractedSowingResult
       };
     }
 
-    if (['explain_why', 'alternative', 'challenge'].includes(frame.intent) && !state.previousAdvisory) {
+    if (['explain_why', 'challenge'].includes(frame.intent) && !state.previousAdvisory) {
       return {
         text: effectiveLang === 'kn'
           ? 'ದಯವಿಟ್ಟು ಮೊದಲು ನೀರಾವರಿ, ಕೀಟ ಅಥವಾ ರಸಗೊಬ್ಬರದ ಬಗ್ಗೆ ಪ್ರಶ್ನೆ ಕೇಳಿ. ನಂತರ ನಾನು ಕಾರಣವನ್ನು ವಿವರಿಸಬಹುದು ಅಥವಾ ಪರ್ಯಾಯಗಳನ್ನು ಸೂಚಿಸಬಹುದು.'
           : 'Could you first ask me a question about irrigation, pests, or fertilizer? Then I can explain my reasoning or suggest alternatives.',
         advisory: null,
+        isDeterministic: true,
+        suggestedFollowUps: effectiveLang === 'kn'
+          ? ['ನೀರು ಹಾಕಬೇಕಾ?', 'ಕೀಟ ನಿಯಂತ್ರಣ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ']
+          : ['Should I irrigate today?', 'Pest control', 'Fertilizer dose'],
         extractedSowing: extractedSowingResult
       };
     }
@@ -616,9 +712,108 @@ export class MaizeAdvisorCore {
     return {
       text: response,
       advisory: advisory && advisory.templateId !== 'fallback' ? advisory : null,
+      isDeterministic: Boolean(advisory && advisory.templateId !== 'fallback'),
       extractedSowing: extractedSowingResult
     };
   }
+}
+
+function buildSoilMoistureGuideResponse(
+  stage: CropStageResult | null,
+  soilType: string | undefined,
+  lang: Lang
+): string {
+  const isKn = lang === 'kn';
+  const soilLower = (soilType || '').toLowerCase();
+  const isRed = soilLower.includes('red') || soilLower.includes('ಕೆಂಪು');
+  const isBlack = soilLower.includes('black') || soilLower.includes('ಕಪ್ಪು');
+
+  const depthEn =
+    stage?.stageId === 'sowing_establishment' ? '5–7 cm (seed zone)' :
+    stage?.stageId === 'vegetative' ? '15 cm (active root zone)' :
+    stage?.stageId === 'flowering' ? '15–20 cm (deep root zone)' :
+    '15 cm (root zone)';
+
+  const depthKn =
+    stage?.stageId === 'sowing_establishment' ? '5–7 ಸೆಂ.ಮೀ (ಬೀಜದ ಆಳ)' :
+    stage?.stageId === 'vegetative' ? '15 ಸೆಂ.ಮೀ (ಬೇರು ವಲಯ)' :
+    stage?.stageId === 'flowering' ? '15–20 ಸೆಂ.ಮೀ (ಆಳವಾದ ಬೇರು ವಲಯ)' :
+    '15 ಸೆಂ.ಮೀ (ಬೇರು ವಲಯ)';
+
+  const stageHeaderEn = stage ? ` (${stage.labelEn}${stage.das !== null ? `, ${stage.das} DAS` : ''})` : '';
+  const stageHeaderKn = stage ? ` (${stage.labelKn}${stage.das !== null ? `, ${stage.das} ದಿನಗಳು` : ''})` : '';
+
+  const soilNoteEn = isBlack
+    ? 'For **Black Soil**: squeeze a handful firmly — dry soil forms hard/dusty crumbs; adequate soil rolls into a smooth ribbon/ball without sticking excessively; waterlogged soil feels like wet mud.'
+    : isRed
+      ? 'For **Red Soil**: squeeze a handful firmly — dry soil falls apart immediately into loose grains; moderate soil holds a weak ball that crumbles on gentle tap; adequate soil holds a soft ball and leaves slight dampness on your palm.'
+      : 'Check with the **hand-feel ball test** (Black Soil feels sticky when wet and cracks when dry; Red/Loamy Soil crumbles when dry and forms a weak ball when moist).';
+
+  const soilNoteKn = isBlack
+    ? '**ಕಪ್ಪು ಮಣ್ಣಿನಲ್ಲಿ:** ಹಿಡಿ ಮಣ್ಣನ್ನು ಕೈಯಲ್ಲಿ ಹಿಂಡಿ ನೋಡಿ — ಒಣಗಿದ್ದರೆ ಗಟ್ಟಿಯಾದ ಹೆಂಟೆ/ಪುಡಿಯಂತಿರುತ್ತದೆ; ಹದ ತೇವಾಂಶವಿದ್ದರೆ ಮೃದುವಾದ ಉಂಡೆಯಾಗುತ್ತದೆ; ಅತಿಯಾದ ನೀರಿದ್ದರೆ ಕೆಸರಿನಂತೆ ಕೈಗೆ ಅಂಟುತ್ತದೆ.'
+    : isRed
+      ? '**ಕೆಂಪು ಮಣ್ಣಿನಲ್ಲಿ:** ಹಿಡಿ ಮಣ್ಣನ್ನು ಕೈಯಲ್ಲಿ ಹಿಂಡಿ — ಒಣಗಿದ್ದರೆ ಉದುರಿಹೋಗುತ್ತದೆ; ಮಧ್ಯಮ ತೇವಾಂಶವಿದ್ದರೆ ಸಡಿಲ ಉಂಡೆಯಾಗಿ ತಟ್ಟಿದರೆ ಒಡೆಯುತ್ತದೆ; ಸಾಕಷ್ಟು ತೇವಾಂಶವಿದ್ದರೆ ಉಂಡೆ ಕಟ್ಟಿ ಅಂಗೈಗೆ ತೇವಾಂಶ ತಾಗುತ್ತದೆ.'
+      : '**ಕೈಯಿಂದ ಉಂಡೆ ಕಟ್ಟುವ ಪರೀಕ್ಷೆ:** ಕಪ್ಪು ಮಣ್ಣು ಒಣಗಿದಾಗ ಬಿರುಕು ಬಿಡುತ್ತದೆ ಮತ್ತು ಅತಿಯಾದ ನೀರಿದ್ದರೆ ಕೆಸರಾಗುತ್ತದೆ; ಕೆಂಪು/ಎರಡುಮಣ್ಣು ಒಣಗಿದಾಗ ಉದುರಿಹೋಗುತ್ತದೆ ಮತ್ತು ಹದ ತೇವವಿದ್ದಾಗ ಉಂಡೆಯಾಗುತ್ತದೆ.';
+
+  if (isKn) {
+    return `**ಮಣ್ಣಿನ ತೇವಾಂಶ ಪರೀಕ್ಷಿಸುವ ವಿಧಾನ${stageHeaderKn}**\n\n` +
+      `1. **ಪರೀಕ್ಷಾ ಆಳ:** ಗಿಡದ ಸಾಲಿನ ಪಕ್ಕದಲ್ಲಿ **${depthKn}** ಆಳದ ಮಣ್ಣನ್ನು ತೆಗೆಯಿರಿ.\n` +
+      `2. ${soilNoteKn}\n` +
+      `3. **4 ಸ್ಥಿತಿಗಳ ಗುರುತು:**\n` +
+      `   - **ಒಣಗಿದೆ:** ಉಂಡೆ ಕಟ್ಟಲು ಆಗುವುದಿಲ್ಲ / ಪುಡಿಯಾಗುತ್ತದೆ.\n` +
+      `   - **ಮಧ್ಯಮ:** ಉಂಡೆ ಕಟ್ಟುತ್ತದೆ ಆದರೆ ಮೆಲ್ಲಗೆ ತಟ್ಟಿದರೆ ಒಡೆಯುತ್ತದೆ.\n` +
+      `   - **ಸಾಕಷ್ಟು ತೇವಾಂಶ:** ಗಟ್ಟಿಯಾದ ಉಂಡೆಯಾಗುತ್ತದೆ, ನೀರು ತೊಟ್ಟಿಕ್ಕುವುದಿಲ್ಲ.\n` +
+      `   - **ನೀರು ನಿಂತಿದೆ:** ಹಿಂಡಿದಾಗ ನೀರು ಹೊರಬರುತ್ತದೆ ಅಥವಾ ಕೆಸರಾಗಿದೆ.\n\n` +
+      `ನಿಮ್ಮ ಹೊಲದ ಸ್ಥಿತಿಯನ್ನು ಕೆಳಗೆ ಆಯ್ಕೆಮಾಡಿದರೆ ತಕ್ಷಣ ನೀರಾವರಿ ಸಲಹೆ ನೀಡುತ್ತೇನೆ.`;
+  }
+
+  return `**How to Check Field Soil Moisture${stageHeaderEn}**\n\n` +
+    `1. **Dig Depth:** Take a handful of soil from **${depthEn}** near the maize row (discard the dry top 2 cm crust).\n` +
+    `2. ${soilNoteEn}\n` +
+    `3. **Classify into 4 levels:**\n` +
+    `   - **Dry:** Crumbles / powdery, will not form a ball.\n` +
+    `   - **Moderate:** Forms a weak ball that breaks easily when tapped.\n` +
+    `   - **Adequate:** Forms a firm moist ball, leaves slight dampness on palm, no dripping water.\n` +
+    `   - **Waterlogged:** Free water squeezes out or soil is muddy.\n\n` +
+    `Tap your field's moisture status below to get your irrigation advice immediately.`;
+}
+
+function buildFertilizerMixingResponse(
+  stage: CropStageResult | null,
+  _soilType: string | undefined,
+  lang: Lang
+): string {
+  const isKn = lang === 'kn';
+  const stageId = stage?.stageId;
+  const stageEn = stage ? `${stage.labelEn}${stage.das !== null ? ` (${stage.das} DAS)` : ''}` : 'Maize Crop';
+  const stageKn = stage ? `${stage.labelKn}${stage.das !== null ? ` (${stage.das} ದಿನಗಳು)` : ''}` : 'ಮೆಕ್ಕೆಜೋಳ';
+
+  let stageSpecificEn = '';
+  let stageSpecificKn = '';
+
+  if (stageId === 'sowing_establishment') {
+    stageSpecificEn = 'At **Sowing / Establishment (0–15 DAS)**, DAP (18-46-0) is appropriate **only as a basal dose** if not yet applied — side-band it 3–5 cm away from seedlings in moist soil. Do NOT store Urea and DAP mixed together; mix only immediately before soil incorporation.';
+    stageSpecificKn = '**ಬಿತ್ತನೆ / ಸಸಿ ಹಂತದಲ್ಲಿ (0–15 ದಿನ):** ನೀವು ಇನ್ನೂ ಮೂಲ ಗೊಬ್ಬರ ಹಾಕದಿದ್ದರೆ ಮಾತ್ರ DAP ಅನ್ನು ಸಸಿಯಿಂದ 3–5 ಸೆಂ.ಮೀ ದೂರದಲ್ಲಿ ತೇವದ ಮಣ್ಣಿನಲ್ಲಿ ಹಾಕಿ ಮಣ್ಣು ಮುಚ್ಚಿ. ಯೂರಿಯಾ ಮತ್ತು DAP ಅನ್ನು ಮುಂಚಿತವಾಗಿ ಬೆರೆಸಿ ಇಡಬೇಡಿ — ಹಾಕುವ ತಕ್ಷಣದ ಮೊದಲು ಮಾತ್ರ ಬೆರೆಸಿ.';
+  } else if (stageId === 'vegetative') {
+    stageSpecificEn = 'At **Vegetative Stage (16–45 DAS)**, **do NOT mix DAP into top-dressing** if basal DAP was already applied. Phosphorus from top-dressed DAP moves poorly in soil and stays near the surface. Apply **Urea only** for vegetative nitrogen splits in moist soil.';
+    stageSpecificKn = '**ಬೆಳವಣಿಗೆ ಹಂತದಲ್ಲಿ (16–45 ದಿನ):** ಬಿತ್ತನೆ ಸಮಯದಲ್ಲಿ ಈಗಾಗಲೇ ಮೂಲ ಗೊಬ್ಬರ (DAP) ಹಾಕಿದ್ದರೆ **ಮೇಲುಗೊಬ್ಬರದೊಂದಿಗೆ DAP ಬೆರೆಸಬೇಡಿ**. ಮೇಲಿನಿಂದ ಹಾಕಿದ DAP ಬೇರುಗಳಿಗೆ ಸರಿಯಾಗಿ ತಲುಪುವುದಿಲ್ಲ. ಈ ಹಂತದಲ್ಲಿ ತೇವದ ಮಣ್ಣಿನಲ್ಲಿ **ಯೂರಿಯಾ ಮಾತ್ರ** ಹಾಕಿ.';
+  } else if (stageId === 'flowering' || stageId === 'maturity') {
+    stageSpecificEn = `At **${stageEn}**, **do NOT apply or mix DAP**. Phosphorus cannot benefit the crop at this late stage and adds unnecessary cost.`;
+    stageSpecificKn = `**${stageKn}** ಹಂತದಲ್ಲಿ **DAP ಬಳಸಬೇಡಿ ಅಥವಾ ಬೆರೆಸಬೇಡಿ**. ಈ ಹಂತದಲ್ಲಿ ರಂಜಕ (DAP) ಬೆಳೆಗೆ ಉಪಯೋಗವಾಗುವುದಿಲ್ಲ ಮತ್ತು ವೆಚ್ಚ ಮಾತ್ರ ಹೆಚ್ಚುತ್ತದೆ.`;
+  } else {
+    stageSpecificEn = 'Use **DAP at sowing (basal)** for Phosphorus and starter Nitrogen, and use **Urea separately for vegetative top-dressing** (20–45 DAS). Never store Urea + DAP mixed together because they absorb moisture and turn sticky/cakey.';
+    stageSpecificKn = '**DAP ಅನ್ನು ಬಿತ್ತನೆ ಸಮಯದಲ್ಲಿ (ಮೂಲ ಗೊಬ್ಬರವಾಗಿ)** ಮಾತ್ರ ಬಳಸಿ ಮತ್ತು **ಯೂರಿಯಾವನ್ನು ಬೆಳವಣಿಗೆ ಹಂತದ ಮೇಲುಗೊಬ್ಬರವಾಗಿ (20–45 ದಿನ)** ಪ್ರತ್ಯೇಕವಾಗಿ ಹಾಕಿ. ಯೂರಿಯಾ ಮತ್ತು DAP ಬೆರೆಸಿ ಇಟ್ಟರೆ ತೇವಾಂಶ ಹೀರಿ ಗಂಟುಗಟ್ಟುತ್ತದೆ.';
+  }
+
+  if (isKn) {
+    return `**ಯೂರಿಯಾ ಮತ್ತು DAP ಬೆರೆಸುವಿಕೆ ಸಲಹೆ – ${stageKn}**\n\n` +
+      `- ${stageSpecificKn}\n` +
+      `- **ವಿಜ್ಞಾನದ ಕಾರಣ:** ಯೂರಿಯಾ ತೇವಾಂಶವನ್ನು ವೇಗವಾಗಿ ಹೀರಿಕೊಳ್ಳುವುದರಿಂದ (hygroscopic) DAP ಜೊತೆ ಬೆರೆಸಿ ಸಂಗ್ರಹಿಸಿದರೆ ಮುದ್ದೆಯಾಗುತ್ತದೆ. ಜೊತೆಗೆ ರಂಜಕ (P) ಮಣ್ಣಿನಲ್ಲಿ ಚಲಿಸದ ಕಾರಣ DAP ಅನ್ನು ಬಿತ್ತನೆ ಸಮಯದಲ್ಲೇ ಮಣ್ಣಿನೊಳಗೆ ಹಾಕಬೇಕು.`;
+  }
+
+  return `**Mixing Urea & DAP Guidance — ${stageEn}**\n\n` +
+    `- ${stageSpecificEn}\n` +
+    `- **Why:** Urea absorbs moisture rapidly and cakes when pre-mixed with DAP, and Phosphorus in DAP is immobile in soil so surface top-dressing is ineffective compared to basal placement.`;
 }
 
 function buildRainfallImpactResponse(

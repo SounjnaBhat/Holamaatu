@@ -46,6 +46,7 @@ export function extractDomainSlotsFromText(
     txt.includes('very dry') ||
     txt.includes('dry soil') ||
     txt.includes('low moisture') ||
+    txt.includes('dry / low moisture') ||
     txt.includes('ಒಣಗಿದೆ') ||
     txt.includes('ತೇವಾಂಶ ಕಡಿಮೆ') ||
     txt.includes('ತೇವಾಂಶ ಇಲ್ಲ') ||
@@ -55,12 +56,14 @@ export function extractDomainSlotsFromText(
   } else if (
     txt.includes('slightly dry') ||
     txt.includes('moderate moisture') ||
+    txt.includes('moderate / slightly dry') ||
     txt.includes('ಮಧ್ಯಮ ತೇವಾಂಶ') ||
     (expectSoilMoisture && (txt.includes('moderate') || txt.includes('ಮಧ್ಯಮ')))
   ) {
     soilMoisture = 'moderate';
   } else if (
     txt.includes('adequate moisture') ||
+    txt.includes('adequate / moist') ||
     txt.includes('soil is moist') ||
     txt.includes('enough moisture') ||
     txt.includes('wet soil') ||
@@ -282,6 +285,14 @@ export class NLUInferenceEngine {
     const slots = extractDomainSlotsFromText(utterance, expectSowingInfo, expectSoilMoisture);
 
     const hasGreeting = /^(?:hi|hello|hey|namaskara|namaste|ನಮಸ್ಕಾರ|ಹಲೋ)[!.\s]*$/i.test(txt);
+    const hasSoilMoistureGuide =
+      ((txt.includes('how') || txt.includes('check') || txt.includes('test') || txt.includes('measure') || txt.includes('ಹೇಗೆ') || txt.includes('ಪರೀಕ್ಷಿ')) &&
+        (txt.includes('moisture') || txt.includes('ತೇವಾಂಶ'))) ||
+      txt.includes('soil moisture test') ||
+      txt.includes('ಮಣ್ಣಿನ ತೇವಾಂಶ ಹೇಗೆ');
+    const hasFertilizerMixing =
+      (txt.includes('mix') || txt.includes('combine') || txt.includes('together') || txt.includes('ಬೆರೆಸ')) &&
+      (txt.includes('dap') || txt.includes('urea') || txt.includes('fertiliz') || txt.includes('ಗೊಬ್ಬರ') || txt.includes('ಡಿಎಪಿ') || txt.includes('ಯೂರಿಯಾ'));
     const hasDomainIrrigation = txt.includes('irrigat') || txt.includes('water') || txt.includes('ನೀರು') || txt.includes('ನೀರಾವರಿ') || txt.includes('bisi') || txt.includes('neeru');
     const hasDomainPest = txt.includes('faw') || txt.includes('pest') || txt.includes('ಹುಳು') || txt.includes('armyworm') || txt.includes('fall army') || txt.includes('ಕೀಟ') || txt.includes('spray');
     const hasDomainFert = txt.includes('urea') || txt.includes('dap') || txt.includes('mop') || txt.includes('fertiliz') || txt.includes('ಗೊಬ್ಬರ') || txt.includes('ಯೂರಿಯಾ') || txt.includes('ರಸಗೊಬ್ಬರ') || txt.includes('dose') || txt.includes('nutrient');
@@ -301,9 +312,12 @@ export class NLUInferenceEngine {
       Boolean(slots['previous_fertilizer_none']) ||
       Boolean(slots['basal_applied']) ||
       Boolean(slots['first_top_dress_applied']) ||
+      Boolean(slots['second_top_dress_applied']) ||
       /\b(?:v[1-8]|r[1-6])\b/i.test(txt);
 
     if (hasGreeting) intent = 'greeting_smalltalk';
+    else if (hasSoilMoistureGuide) intent = 'soil_moisture_guide';
+    else if (hasFertilizerMixing) intent = 'fertilizer_mixing';
     else if (hasExplainWhy) intent = 'explain_why';
     else if (hasAlternative) intent = 'alternative';
     else if (hasChallenge) intent = 'challenge';

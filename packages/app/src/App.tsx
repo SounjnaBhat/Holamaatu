@@ -519,16 +519,16 @@ export default function App() {
         await persistActiveProfile(nextProfile);
       }
 
-      let followUps = botRes.advisory?.suggestedFollowUps || [];
-      if (!botRes.advisory && botRes.text) {
+      let followUps = botRes.advisory?.suggestedFollowUps || botRes.suggestedFollowUps || [];
+      if (!botRes.advisory && followUps.length === 0 && botRes.text) {
         if (botRes.needsClarification === 'sowing_info') {
           followUps = uiLang === 'kn'
             ? ['10 ದಿನಗಳ ಹಿಂದೆ', '35 ದಿನಗಳ ಹಿಂದೆ', '55 ದಿನಗಳ ಹಿಂದೆ', '75 ದಿನಗಳ ಹಿಂದೆ']
             : ['10 days ago', '35 days ago', '55 days ago', '75 days ago'];
         } else if (botRes.needsClarification === 'soil_moisture') {
           followUps = uiLang === 'kn'
-            ? ['ಮಣ್ಣು ಒಣಗಿದೆ', 'ಮಧ್ಯಮ ತೇವಾಂಶ', 'ಸಾಕಷ್ಟು ತೇವಾಂಶ ಇದೆ', 'ನೀರು ನಿಂತಿದೆ']
-            : ['Dry / low moisture', 'Moderate / slightly dry', 'Adequate / moist', 'Waterlogged'];
+            ? ['ಮಣ್ಣು ಒಣಗಿದೆ', 'ಮಧ್ಯಮ ತೇವಾಂಶ', 'ಸಾಕಷ್ಟು ತೇವಾಂಶ ಇದೆ', 'ನೀರು ನಿಂತಿದೆ', 'ಮಣ್ಣಿನ ತೇವಾಂಶ ಹೇಗೆ ಪರೀಕ್ಷಿಸುವುದು?']
+            : ['Dry / low moisture', 'Moderate / slightly dry', 'Adequate / moist', 'Waterlogged', 'How to check soil moisture?'];
         } else if (botRes.text.includes('Which district') || botRes.text.includes('ಯಾವ ತಾಲೂಕು')) {
           followUps = uiLang === 'kn' ? ['ಧಾರವಾಡ', 'ಹುಬ್ಬಳ್ಳಿ', 'ಬೆಳಗಾವಿ'] : ['Dharwad', 'Hubli', 'Belagavi'];
         } else {
@@ -552,10 +552,11 @@ export default function App() {
         followUps = followUps.map(fu => knMap[fu] || fu);
       }
 
-      // Preserve deterministic structured advisories, clarification prompts, and scientific explanations.
-      // Only use Groq LLM for open-ended fallback queries where the core engine did not emit a structured advisory or prompt.
+      // Preserve deterministic structured advisories, guides, clarification prompts, and scientific explanations.
+      // Only use Groq LLM for open-ended fallback queries where the core engine did not emit a structured response.
       let finalBotText = botRes.text;
       const shouldUseDeterministicCore = Boolean(
+        botRes.isDeterministic ||
         botRes.advisory ||
         botRes.needsClarification ||
         botRes.extractedSowing ||
@@ -921,7 +922,10 @@ export default function App() {
                       {t.noMessagesYet}
                     </p>
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '20px' }}>
-                      {['Neeru hakbeka?', 'Pest control', 'Dharwad weather', 'Fertilizer dose'].map((q) => (
+                      {(uiLang === 'kn'
+                        ? ['ನೀರು ಹಾಕಬೇಕಾ?', 'ಕೀಟ ನಿಯಂತ್ರಣ', 'ಧಾರವಾಡ ಹವಾಮಾನ', 'ರಸಗೊಬ್ಬರ ಪ್ರಮಾಣ']
+                        : ['Should I irrigate today?', 'Pest control', 'Dharwad weather', 'Fertilizer dose']
+                      ).map((q) => (
                         <button
                           key={q}
                           onClick={() => handleSend(q)}

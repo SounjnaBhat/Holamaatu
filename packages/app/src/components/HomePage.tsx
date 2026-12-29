@@ -33,20 +33,6 @@ const CROP_STAGES = [
   { id: 'maturity', en: 'Maturity', kn: 'ಪಕ್ವತೆ / ಕೊಯ್ಲು', rangeEn: '66–90+d', rangeKn: '66–90+ ದಿನ' }
 ] as const;
 
-function headlineBadgeStyle(headline: string): { bg: string; color: string } {
-  switch (headline) {
-    case 'IRRIGATE':
-    case 'APPLY':
-    case 'APPLY_FERTILIZER':
-      return { bg: '#dcfce7', color: '#166534' };
-    case 'SCOUT':
-    case 'INFORM':
-      return { bg: '#fef3c7', color: '#92400e' };
-    default:
-      return { bg: '#e0f2fe', color: '#075985' };
-  }
-}
-
 export function HomePage({
   user,
   lang,
@@ -417,7 +403,6 @@ export function HomePage({
             { key: 'fert', title: t.homeActionFertilizer, adv: bundle.fertilizer, query: quickActions[2].query, icon: 'ti-flask-2-filled', color: '#7c3aed' }
           ].map((item) => {
             if (!item.adv) return null;
-            const badge = headlineBadgeStyle(item.adv.headline);
             const recText = lang === 'kn' ? (item.adv.recommendationKn || item.adv.recommendationEn) : item.adv.recommendationEn;
             return (
               <div
@@ -428,13 +413,10 @@ export function HomePage({
                 role="button"
                 tabIndex={0}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ fontWeight: 700, fontSize: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <i className={`ti ${item.icon}`} style={{ color: item.color }} />
                     {item.title}
-                  </span>
-                  <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, background: badge.bg, color: badge.color }}>
-                    {item.adv.headline}
                   </span>
                 </div>
                 <p style={{ margin: 0, fontSize: '12.5px', lineHeight: 1.5, color: 'var(--text-secondary)' }}>

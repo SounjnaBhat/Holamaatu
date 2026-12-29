@@ -525,4 +525,86 @@ describe('3. Guest Mode, Registered User Mode, and Synchronization', () => {
     expect(rainStage4.text).toContain('100 ದಿನಗಳು');
     expect(rainStage4.text).toContain('ಕೊಯ್ಲು');
   });
+
+  it('Every suggested follow-up chip in English & Kannada produces a direct, non-fallback answer', async () => {
+    const core = new MaizeAdvisorCore();
+    await core.initialize();
+
+    const enSuggestions = [
+      'Should I irrigate today?',
+      'How to check soil moisture?',
+      'Adequate / moist',
+      'Why?',
+      'What if it rains?',
+      'What if it does not rain?',
+      'What fertilizer at this stage?',
+      'Should I mix with DAP?',
+      'Yes, basal fertilizer was applied',
+      'No fertilizer applied yet',
+      'Pest control',
+      'My crop has 15% whorl damage',
+      'No pests seen',
+      'Is there an organic alternative?',
+      'Dharwad weather'
+    ];
+
+    const knSuggestions = [
+      'ನೀರು ಹಾಕಬೇಕಾ?',
+      'ಮಣ್ಣಿನ ತೇವಾಂಶ ಹೇಗೆ ಪರೀಕ್ಷಿಸುವುದು?',
+      'ಸಾಕಷ್ಟು ತೇವಾಂಶ ಇದೆ',
+      'ಏಕೆ ಈ ಸಲಹೆ?',
+      'ಮಳೆ ಬಂದರೆ ಏನು ಮಾಡಬೇಕು?',
+      'ಮಳೆ ಬರದಿದ್ದರೆ ಏನು ಮಾಡಬೇಕು?',
+      'ಈ ಹಂತದಲ್ಲಿ ಯಾವ ಗೊಬ್ಬರ ಹಾಕಬೇಕು?',
+      'ಇದರೊಂದಿಗೆ DAP ಬೆರೆಸಬಹುದೇ?',
+      'ಹೌದು, ಮೂಲ ಗೊಬ್ಬರ ಹಾಕಿದ್ದೇನೆ',
+      'ಇನ್ನೂ ಗೊಬ್ಬರ ಹಾಕಿಲ್ಲ',
+      'ಕೀಟ ನಿಯಂತ್ರಣ',
+      'ನನ್ನ ಬೆಳೆಯಲ್ಲಿ 15% ಸುಳಿ ಹಾನಿ ಇದೆ',
+      'ಯಾವುದೇ ಕೀಟ ಕಂಡುಬಂದಿಲ್ಲ',
+      'ಸಾವಯವ ಪರ್ಯಾಯ ಕ್ರಮ ಯಾವುದು?',
+      'ಧಾರವಾಡ ಹವಾಮಾನ'
+    ];
+
+    const enState: AppState = {
+      sessionId: 'suggestions-en',
+      turnIndex: 0,
+      farmerId: 'u_en',
+      isGuest: false,
+      requireSowingInfo: true,
+      location: 'Dharwad',
+      daysAfterSowing: 35,
+      soil: 'Black Soil',
+      soilMoisture: 'unknown',
+      weatherFeatures: {},
+      weatherData: HIGH_HUMIDITY_WARM_WEATHER,
+      previousAdvisory: null,
+      lang: 'en'
+    };
+
+    for (const q of enSuggestions) {
+      enState.turnIndex += 1;
+      const res = await core.processUtterance(q, enState);
+      expect(res.text).toBeTruthy();
+      expect(res.text).not.toContain('I can help you with irrigation planning, pest control (like Fall Armyworm), and fertilizer application. Would you like');
+    }
+
+    const knState: AppState = {
+      ...enState,
+      sessionId: 'suggestions-kn',
+      turnIndex: 0,
+      soilMoisture: 'unknown',
+      previousAdvisory: null,
+      previousFertilizer: undefined,
+      pestObservation: undefined,
+      lang: 'kn'
+    };
+
+    for (const q of knSuggestions) {
+      knState.turnIndex += 1;
+      const res = await core.processUtterance(q, knState);
+      expect(res.text).toBeTruthy();
+      expect(res.text).not.toContain('ಇವುಗಳಲ್ಲಿ ಯಾವುದರ ಬಗ್ಗೆ ತಿಳಿಯಲು ಬಯಸುತ್ತೀರಿ?');
+    }
+  });
 });

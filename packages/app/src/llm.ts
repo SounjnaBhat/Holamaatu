@@ -124,6 +124,19 @@ export async function callGroqNLU(utterance: string): Promise<any> {
     const slots = extractDomainSlotsFromText(utterance, false);
 
     // Fast deterministic intent extraction for standard chips & queries
+    if (
+        ((raw.includes('how') || raw.includes('check') || raw.includes('test') || raw.includes('measure') || raw.includes('ಹೇಗೆ') || raw.includes('ಪರೀಕ್ಷಿ')) &&
+            (raw.includes('moisture') || raw.includes('ತೇವಾಂಶ'))) ||
+        raw.includes('ಮಣ್ಣಿನ ತೇವಾಂಶ ಹೇಗೆ')
+    ) {
+        return { intent: 'soil_moisture_guide', intentConfidence: 1.0, lang, slots };
+    }
+    if (
+        (raw.includes('mix') || raw.includes('combine') || raw.includes('together') || raw.includes('ಬೆರೆಸ')) &&
+        (raw.includes('dap') || raw.includes('urea') || raw.includes('fertiliz') || raw.includes('ಗೊಬ್ಬರ') || raw.includes('ಡಿಎಪಿ') || raw.includes('ಯೂರಿಯಾ'))
+    ) {
+        return { intent: 'fertilizer_mixing', intentConfidence: 1.0, lang, slots };
+    }
     if (raw.includes('ಏಕೆ') || raw.includes('ಯಾಕೆ') || raw === 'why' || raw.includes('why') || raw.includes('reason') || raw.includes('ಕಾರಣ') || raw.includes('ವಿವರಣೆ') || raw.includes('explain')) {
         return { intent: 'explain_why', intentConfidence: 1.0, lang, slots };
     }
@@ -139,10 +152,13 @@ export async function callGroqNLU(utterance: string): Promise<any> {
     if (raw.includes('what if') || raw.includes('if it rains') || raw.includes('rains tomorrow') || raw.includes('if it does not rain') || raw.includes('ಮಳೆ ಬಂದರೆ') || raw.includes('ಮಳೆ ಬರದಿದ್ದರೆ')) {
         return { intent: 'consequence', intentConfidence: 1.0, lang, slots };
     }
+    if (slots['soil_moisture']) {
+        return { intent: 'provide_info', intentConfidence: 0.95, lang, slots };
+    }
     if (raw.includes('ನೀರು') || raw.includes('ನೀರಾವರಿ') || raw.includes('irrigat') || raw.includes('water') || raw.includes('neeru')) {
         return { intent: 'irrigation_advice', intentConfidence: 0.95, lang, slots };
     }
-    if (raw.includes('ಕೀಟ') || raw.includes('ಹುಳು') || raw.includes('pest') || raw.includes('armyworm') || raw.includes('faw') || raw.includes('spray')) {
+    if (raw.includes('ಕೀಟ') || raw.includes('ಹುಳು') || raw.includes('pest') || raw.includes('armyworm') || raw.includes('faw') || raw.includes('spray') || raw.includes('whorl damage') || raw.includes('ಸುಳಿ ಹಾನಿ')) {
         return { intent: 'pest_management', intentConfidence: 0.95, lang, slots };
     }
     if (raw.includes('ಗೊಬ್ಬರ') || raw.includes('ಯೂರಿಯಾ') || raw.includes('ರಸಗೊಬ್ಬರ') || raw.includes('fertiliz') || raw.includes('urea') || raw.includes('dap') || raw.includes('mop')) {
