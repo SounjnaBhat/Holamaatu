@@ -396,7 +396,7 @@ export function HomePage({
           </p>
         </div>
       ) : (
-        <div className="home-actions-grid">
+        <div className="home-live-advisories-grid">
           {[
             { key: 'irr', title: t.homeActionIrrigation, adv: bundle.irrigation, query: quickActions[0].query, icon: 'ti-droplet-filled', color: '#0284c7' },
             { key: 'pest', title: t.homeActionPest, adv: bundle.pest, query: quickActions[1].query, icon: 'ti-bug-filled', color: '#dc2626' },
@@ -407,23 +407,24 @@ export function HomePage({
             return (
               <div
                 key={item.key}
-                className="home-summary-card"
-                style={{ padding: '16px', gap: '10px', cursor: 'pointer' }}
+                className="home-live-adv-card"
+                style={{ borderTopColor: item.color }}
                 onClick={() => onAskTopic(item.query)}
                 role="button"
                 tabIndex={0}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontWeight: 700, fontSize: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <i className={`ti ${item.icon}`} style={{ color: item.color }} />
-                    {item.title}
-                  </span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div className="home-live-adv-head">
+                    <span className="home-live-adv-icon" style={{ background: `${item.color}1a`, color: item.color }}>
+                      <i className={`ti ${item.icon}`} />
+                    </span>
+                    <span className="home-live-adv-title">{item.title}</span>
+                  </div>
+                  <p className="home-live-adv-body">{recText}</p>
                 </div>
-                <p style={{ margin: 0, fontSize: '12.5px', lineHeight: 1.5, color: 'var(--text-secondary)' }}>
-                  {recText}
-                </p>
-                <div style={{ fontSize: '12px', fontWeight: 600, color: item.color }}>
-                  {lang === 'kn' ? 'ಸಲಹೆಗಾರ ಚಾಟ್‌ನಲ್ಲಿ ಪೂರ್ಣ ವಿವರ ನೋಡಿ →' : 'Open full advisory in Chat →'}
+                <div className="home-live-adv-link" style={{ color: item.color }}>
+                  <span>{lang === 'kn' ? 'ಸಲಹೆಗಾರ ಚಾಟ್‌ನಲ್ಲಿ ಪೂರ್ಣ ವಿವರ ನೋಡಿ' : 'Open full advisory in Chat'}</span>
+                  <i className="ti ti-arrow-right" />
                 </div>
               </div>
             );
