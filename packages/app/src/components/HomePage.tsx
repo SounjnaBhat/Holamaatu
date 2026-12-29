@@ -46,7 +46,6 @@ export function HomePage({
 }: HomePageProps) {
   const t = translations[lang];
   const isGuest = Boolean(user.isGuest || !user.isLoggedIn);
-  const hasDisplayName = Boolean(user.name && user.name.trim().length > 0);
   const rain72h = weatherData?.forecastRain72h ?? 0;
 
   const coreWeather = toCoreWeatherInput(weatherData);
@@ -137,9 +136,7 @@ export function HomePage({
     }
   ];
 
-  const greetingHeading = hasDisplayName
-    ? `${t.homeGreeting}, ${user.name}!`
-    : (isGuest ? `${t.homeGreeting}! 🌱` : `${t.homeGreeting}, ${lang === 'kn' ? 'ರೈತರೇ' : 'Farmer'}!`);
+  const greetingHeading = `${t.homeGreeting}! 🌱`;
 
   return (
     <div className="home-container">
